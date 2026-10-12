@@ -185,13 +185,15 @@ async fn inside_pkt_codec_stall_triggers_codec_downgrade() {
     let state = ConnectionState { ticker };
 
     let client = ClientContextBuilder::new(
-        client_sock.connection_type(),
-        ca_cert,
+        Arc::new(
+            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                .unwrap()
+                .build(),
+        ),
         Some(Arc::new(tun)),
         Arc::new(Client),
         connection_ticker_cb,
     )
-    .unwrap()
     .build()
     .start_connect(client_sock.clone().into_io_send_callback(), MAX_OUTSIDE_MTU)
     .unwrap()
@@ -468,13 +470,15 @@ async fn mark_offload_activity_bumps_by_rule() {
     let state = ConnectionState { ticker };
 
     let mut conn = ClientContextBuilder::new(
-        client_sock.connection_type(),
-        ca_cert,
+        Arc::new(
+            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                .unwrap()
+                .build(),
+        ),
         None,
         Arc::new(Client),
         connection_ticker_cb,
     )
-    .unwrap()
     .build()
     .start_connect(client_sock.clone().into_io_send_callback(), MAX_OUTSIDE_MTU)
     .unwrap()
@@ -519,13 +523,15 @@ async fn expresslane_state_reports_initial_client_state(
     let state = ConnectionState { ticker };
 
     let conn = ClientContextBuilder::new(
-        client_sock.connection_type(),
-        ca_cert,
+        Arc::new(
+            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                .unwrap()
+                .build(),
+        ),
         None,
         Arc::new(Client),
         connection_ticker_cb,
     )
-    .unwrap()
     .when(enable_expresslane, |b| {
         b.with_expresslane(DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL)
     })
@@ -599,13 +605,15 @@ async fn server_nudge_rotates_both_ends_while_client_is_idle() {
         let state = ConnectionState { ticker };
 
         let conn = ClientContextBuilder::new(
-            client_sock.connection_type(),
-            ca_cert,
+            Arc::new(
+                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                    .unwrap()
+                    .build(),
+            ),
             Some(Arc::new(tun)),
             Arc::new(Client),
             connection_ticker_cb,
         )
-        .unwrap()
         .with_expresslane(INTERVAL)
         .with_expresslane_cb(keys.clone())
         .build()
@@ -760,16 +768,19 @@ async fn rotate_now_suppressed_while_outstanding_reopens_after_ack() {
         let (server_tun, _server_inside_rx) = ChannelTun::new();
         let auth = Arc::new(TestAuth::default());
 
-        let server_ctx = ServerContextBuilder::<ConnectionTicker>::new(
+        let transport = TlsServerFactory::new(
             server_sock.connection_type(),
             server_cert,
             server_key,
+            false,
+        )
+        .unwrap();
+        let server_ctx = ServerContextBuilder::<ConnectionTicker>::new(
             auth,
             ip_pool,
             Arc::new(server_tun),
             connection_ticker_cb,
         )
-        .unwrap()
         .with_minimum_protocol_version(Version::MINIMUM)
         .unwrap()
         .with_maximum_protocol_version(Version::MAXIMUM)
@@ -787,7 +798,7 @@ async fn rotate_now_suppressed_while_outstanding_reopens_after_ack() {
                     server_sock.clone().into_io_send_callback(),
                 )
                 .unwrap()
-                .accept(server_ticker)
+                .accept(server_ticker, Box::new(|args| transport.accept(args)))
                 .unwrap(),
         ));
 
@@ -799,13 +810,15 @@ async fn rotate_now_suppressed_while_outstanding_reopens_after_ack() {
         };
 
         let conn = ClientContextBuilder::new(
-            client_sock.connection_type(),
-            ca_cert,
+            Arc::new(
+                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                    .unwrap()
+                    .build(),
+            ),
             Some(Arc::new(client_tun)),
             Arc::new(Client),
             connection_ticker_cb,
         )
-        .unwrap()
         .with_expresslane(INTERVAL)
         .with_expresslane_cb(client_obs.clone())
         .build()
@@ -1003,19 +1016,22 @@ async fn expresslane_health_probe(
         let (event_cb, mut event_stream) = EventStreamCallback::new();
 
         let client = ClientContextBuilder::new(
-            client_sock.connection_type(),
-            ca_cert,
+            Arc::new(
+                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                    .unwrap()
+                    // Match the shared client helper: the server asserts the
+                    // negotiated curve against PQCrypto::expected_curve,
+                    // which assumes this.
+                    .enable_pq_crypto()
+                    .unwrap()
+                    .build(),
+            ),
             Some(Arc::new(tun)),
             Arc::new(Client),
             connection_ticker_cb,
         )
-        .unwrap()
         .with_expresslane(DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL)
         .when_some(client_metrics, |b, m| b.with_expresslane_metrics(m));
-
-        // Match the shared client helper: the server asserts the negotiated
-        // curve against PQCrypto::expected_curve, which assumes this.
-        let client = client.enable_pq_crypto().unwrap();
 
         let conn = client
             .build()
@@ -1311,13 +1327,15 @@ async fn disabled_server_ignores_expresslane_config() {
         let state = ConnectionState { ticker };
 
         let conn = ClientContextBuilder::new(
-            client_sock.connection_type(),
-            ca_cert,
+            Arc::new(
+                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                    .unwrap()
+                    .build(),
+            ),
             Some(Arc::new(tun)),
             Arc::new(Client),
             connection_ticker_cb,
         )
-        .unwrap()
         .with_expresslane(DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL)
         .with_expresslane_cb(client_cb.clone())
         .build()
@@ -1428,13 +1446,15 @@ async fn idle_client_acknowledges_session_id_rotation_with_its_pong() {
         let state = ConnectionState { ticker };
 
         let conn = ClientContextBuilder::new(
-            client_sock.connection_type(),
-            ca_cert,
+            Arc::new(
+                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                    .unwrap()
+                    .build(),
+            ),
             Some(Arc::new(tun)),
             Arc::new(Client),
             connection_ticker_cb,
         )
-        .unwrap()
         .build()
         .start_connect(client_sock.clone().into_io_send_callback(), MAX_OUTSIDE_MTU)
         .unwrap()
@@ -1555,13 +1575,15 @@ async fn client_ignores_session_id_of_replayed_or_corrupted_packets() {
         let state = ConnectionState { ticker };
 
         let conn = ClientContextBuilder::new(
-            client_sock.connection_type(),
-            ca_cert,
+            Arc::new(
+                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                    .unwrap()
+                    .build(),
+            ),
             Some(Arc::new(tun)),
             Arc::new(Client),
             connection_ticker_cb,
         )
-        .unwrap()
         .build()
         .start_connect(client_sock.clone().into_io_send_callback(), MAX_OUTSIDE_MTU)
         .unwrap()
@@ -1761,13 +1783,15 @@ async fn pmtud_reports_status_changes() {
     });
 
     let client = ClientContextBuilder::new(
-        client_sock.connection_type(),
-        ca_cert,
+        Arc::new(
+            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                .unwrap()
+                .build(),
+        ),
         Some(Arc::new(tun)),
         Arc::new(Client),
         connection_ticker_cb,
     )
-    .unwrap()
     .build()
     .start_connect(outside, MAX_OUTSIDE_MTU)
     .unwrap()
@@ -1982,13 +2006,15 @@ async fn a_blocked_pmtud_probe_never_leaves_without_probe_mode() {
     });
 
     let client = ClientContextBuilder::new(
-        client_sock.connection_type(),
-        pki.root_ca(),
+        Arc::new(
+            TlsClientFactory::builder(client_sock.connection_type(), pki.root_ca())
+                .unwrap()
+                .build(),
+        ),
         Some(Arc::new(tun)),
         Arc::new(Client),
         connection_ticker_cb,
     )
-    .unwrap()
     .build()
     .start_connect(outside, MAX_OUTSIDE_MTU)
     .unwrap()
@@ -2097,13 +2123,15 @@ async fn a_failed_send_still_sends_the_other_records() {
         let (tun, _inside_rx) = ChannelTun::new();
         let (ticker, _ticker_task) = ConnectionTicker::new();
         let result = ClientContextBuilder::new(
-            ConnectionType::Datagram,
-            pki.root_ca(),
+            Arc::new(
+                TlsClientFactory::builder(ConnectionType::Datagram, pki.root_ca())
+                    .unwrap()
+                    .build(),
+            ),
             Some(Arc::new(tun)),
             Arc::new(Client),
             connection_ticker_cb,
         )
-        .unwrap()
         .build()
         .start_connect(sock.clone(), MAX_OUTSIDE_MTU)
         .unwrap()
@@ -2176,13 +2204,15 @@ fn a_failed_retransmit_keeps_the_dtls_timer() {
         sends: AtomicUsize::new(0),
     });
     let mut client = ClientContextBuilder::new(
-        ConnectionType::Datagram,
-        pki.root_ca(),
+        Arc::new(
+            TlsClientFactory::builder(ConnectionType::Datagram, pki.root_ca())
+                .unwrap()
+                .build(),
+        ),
         None,
         Arc::new(NoIpConfig),
         count_tick,
     )
-    .unwrap()
     .build()
     .start_connect(sock.clone(), MAX_OUTSIDE_MTU)
     .unwrap()
@@ -2207,4 +2237,69 @@ fn a_failed_retransmit_keeps_the_dtls_timer() {
 
     assert!(client.app_state().0 > scheduled, "the DTLS timer stopped");
     assert!(result.is_ok(), "{result:?}");
+}
+
+/// Records the arguments that the connection gives to its transport, and
+/// builds no transport.
+#[derive(Default)]
+struct RecordingFactory(std::sync::Mutex<Option<usize>>);
+
+impl ClientTransportFactory for RecordingFactory {
+    fn connect(
+        &self,
+        args: TransportArgs,
+        _client: ClientTransportArgs,
+    ) -> Result<Box<dyn Transport>, TransportError> {
+        *self.0.lock().unwrap() = Some(args.max_udp_payload);
+        Err(TransportError::new(true, "no transport"))
+    }
+}
+
+/// A transport without a wire header can fill the whole UDP payload, so
+/// the connection must not keep room for that header.
+#[tokio::test]
+async fn a_transport_gets_the_whole_udp_payload() {
+    let (client_sock, _server_sock) = UnixStream::pair().expect("UnixStream");
+    let client_sock = Arc::new(TestStreamSock(client_sock));
+    let factory = Arc::new(RecordingFactory::default());
+    let (ticker, _ticker_task) = ConnectionTicker::new();
+
+    let res = ClientContextBuilder::new(
+        factory.clone(),
+        None,
+        Arc::new(Client),
+        connection_ticker_cb,
+    )
+    .build()
+    .start_connect(client_sock.into_io_send_callback(), MAX_OUTSIDE_MTU)
+    .unwrap()
+    .with_auth_token("LET ME IN")
+    .connect(ConnectionState { ticker });
+
+    assert!(res.is_err());
+    assert_eq!(*factory.0.lock().unwrap(), Some(MAX_OUTSIDE_MTU - 20 - 8));
+}
+
+/// DTLS keeps room for the wire header in front of each record, and for
+/// its own record header.
+#[test]
+fn a_dtls_transport_keeps_room_for_the_wire_header() {
+    let ca_cert = TestPki::get_valid(2, RsaKeySize::_2048).root_ca();
+    let factory = TlsClientFactory::builder(ConnectionType::Datagram, ca_cert)
+        .unwrap()
+        .build();
+
+    let transport = factory
+        .connect(
+            TransportArgs {
+                max_udp_payload: MAX_OUTSIDE_MTU - 20 - 8,
+            },
+            ClientTransportArgs::default(),
+        )
+        .unwrap();
+
+    assert_eq!(
+        transport.max_frame_payload(),
+        MAX_OUTSIDE_MTU - 20 - 8 - 16 - 37
+    );
 }
