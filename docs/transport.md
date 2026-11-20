@@ -18,6 +18,7 @@ error handling.
 |--------------------|-----------------------------------------------------------------------------------------------------------|----------|------------|
 | `delivery`         | `Stream`: frames arrive in order and are never lost. `Datagram`: one Lightway frame travels in each packet, and packets can be lost or reordered. | `Stream` | `Datagram` |
 | `wire_header`      | Part of `Datagram`. Each packet starts with a Lightway header that carries the session ID. Expresslane needs it. A stream cannot carry the header. | no       | yes        |
+| `reliable_control` | Part of `Datagram`. The transport retransmits every frame that does not carry inside packets. A client tick during auth then does not resend the auth request. | no       | no         |
 | `supports_roaming` | The connection continues after a change of the local network.                                             | no       | yes        |
 
 The connection does PMTU discovery only on a datagram transport. The server
@@ -35,9 +36,10 @@ does next.
   consumes all of it. The connection calls `write` only after the
   handshake is `Ready`.
 - The transport states when it needs a tick with `tick_interval`. The
-  connection asks after each call, in every state. On each tick, except
-  while the client authenticates, it calls `has_timed_out`, so a
-  transport retransmits there.
+  connection asks after each call, in every state. On each tick, it
+  calls `has_timed_out`, so a transport retransmits there. While a
+  client authenticates without `reliable_control`, its tick resends the
+  auth request instead.
 - Each `TransportError` states whether it ends the connection.
 
 ## Encapsulation
