@@ -65,6 +65,12 @@ const MAX_RETRANSMISSION_ATTEMPTS: u8 = 5;
 /// Maximum number of retransmissions attempts for each encoding request packet.
 const ENCODING_REQUEST_PKT_MAX_RETRANSMISSION_ATTEMPTS: u8 = 5;
 
+/// How early a connection tick can arrive and still not be stale. An
+/// application timer that counts in whole milliseconds can fire up to
+/// 1 ms before the deadline. A dropped tick is not scheduled again, so
+/// the transport then gets no more ticks.
+const TICK_TOLERANCE: Duration = Duration::from_millis(1);
+
 /// Whether a GSO superpacket of `gso_segs` segments fits in a single
 /// `sendmsg(UDP_SEGMENT)` batch. An aggregate with more segments than one
 /// send may carry is put on the wire one datagram per segment instead of
@@ -552,14 +558,20 @@ pub struct Connection<AppState: Send = ()> {
     /// Inside plugins
     inside_plugins: PluginList,
 
-    /// Is a tick callback pending
-    is_tick_timer_running: bool,
+    /// When the earliest scheduled tick is due. A tick that arrives more
+    /// than [`TICK_TOLERANCE`] before this time is stale: a tick with an
+    /// earlier deadline replaced it.
+    tick_deadline: Option<Instant>,
+
+    /// The interval that scheduled the tick at `tick_deadline`. A later
+    /// interval that is not shorter gives a deadline that is not earlier.
+    tick_deadline_interval: Duration,
 
     /// Connection activity stats
     activity: ConnectionActivity,
 
     /// When is next tick due (independent of
-    /// `is_tick_timer_running`, since application might be using
+    /// `tick_deadline`, since application might be using
     /// [`Connection::tick_interval`] and [`Connection::tick`] instead)
     transport_tick_interval: Option<Duration>,
 
@@ -669,7 +681,8 @@ impl<AppState: Send> Connection<AppState> {
             schedule_tick_cb: args.schedule_tick_cb,
             event_cb: args.event_cb,
             inside_plugins: args.inside_plugins,
-            is_tick_timer_running: false,
+            tick_deadline: None,
+            tick_deadline_interval: Duration::ZERO,
             activity: ConnectionActivity {
                 last_data_traffic_from_peer: now,
                 last_outside_data_received: now,
@@ -897,34 +910,33 @@ impl<AppState: Send> Connection<AppState> {
         self.transport.current_curve()
     }
 
+    /// Schedule a tick when the transport needs one earlier than the
+    /// tick that is already due.
     fn update_tick_interval(&mut self) {
-        let key_update_pending = if let ConnectionMode::Server { key_update, .. } = &self.mode {
-            key_update.is_pending()
-        } else {
-            false
-        };
-
-        if matches!(self.state, State::Online) && !key_update_pending {
-            self.transport_tick_interval = None;
-            return;
-        }
-
         self.transport_tick_interval = self.transport.tick_interval();
         let Some(interval) = self.transport_tick_interval else {
             return;
         };
 
-        // Trigger a callback if timer is not already running
-        if !self.is_tick_timer_running {
-            trace!("Scheduling tick for {:?}", interval);
-            (self.schedule_tick_cb)(
-                interval,
-                &mut self.app_state,
-                crate::TickType::ConnectionTick,
-            );
-
-            self.is_tick_timer_running = true;
+        // The scheduled tick comes first, so do not read the clock. The
+        // transport asks for a tick after each packet.
+        if self.tick_deadline.is_some() && interval >= self.tick_deadline_interval {
+            return;
         }
+
+        let deadline = Instant::now() + interval;
+        if self.tick_deadline.is_some_and(|due| due <= deadline) {
+            return;
+        }
+
+        trace!("Scheduling tick for {:?}", interval);
+        (self.schedule_tick_cb)(
+            interval,
+            &mut self.app_state,
+            crate::TickType::ConnectionTick,
+        );
+        self.tick_deadline = Some(deadline);
+        self.tick_deadline_interval = interval;
     }
 
     /// Returns the time the application should wait before calling
@@ -957,7 +969,14 @@ impl<AppState: Send> Connection<AppState> {
     /// Inject a tick to the connection. See
     /// [`Connection::tick_interval`] for usage.
     pub fn connection_tick(&mut self) -> ConnectionResult<()> {
-        self.is_tick_timer_running = false;
+        if self
+            .tick_deadline
+            .is_some_and(|due| Instant::now() + TICK_TOLERANCE < due)
+        {
+            trace!(session_id = ?self.session_id, "Ignoring stale connection tick");
+            return Ok(());
+        }
+        self.tick_deadline = None;
         trace!(session_id = ?self.session_id, "Processing connection tick");
 
         match self.state {
@@ -1511,6 +1530,7 @@ impl<AppState: Send> Connection<AppState> {
                 result = Err(ConnectionError::OutsideIoWriteError(e));
             }
         }
+        self.update_tick_interval();
         result
     }
 
@@ -1762,7 +1782,6 @@ impl<AppState: Send> Connection<AppState> {
         let res = self.transport.key_update();
         self.send_records_after(res)?;
         self.event(Event::TlsKeysUpdateStart);
-        self.update_tick_interval();
         Ok(())
     }
 
@@ -1807,10 +1826,7 @@ impl<AppState: Send> Connection<AppState> {
             State::Connecting => {
                 let res = self.transport.handshake();
                 match self.send_records_after(res)? {
-                    Poll::Pending => {
-                        self.update_tick_interval();
-                        Ok(0)
-                    }
+                    Poll::Pending => Ok(0),
                     Poll::Ready(_) => {
                         self.set_state(State::LinkUp)?;
                         self.handle_messages(session)
@@ -1887,7 +1903,6 @@ impl<AppState: Send> Connection<AppState> {
             let pending = self.transport.key_update_pending();
             if !pending && key_update.complete() {
                 self.event(Event::TlsKeysUpdateCompleted);
-                self.update_tick_interval()
             }
         }
 
