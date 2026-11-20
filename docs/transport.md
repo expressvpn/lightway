@@ -34,10 +34,10 @@ does next.
 - Each call to `write` gets exactly one Lightway frame, and the transport
   consumes all of it. The connection calls `write` only after the
   handshake is `Ready`.
-- The connection asks for ticks only while the link comes up or a key
-  update is pending. On each tick, except while the client
-  authenticates, it calls `has_timed_out`, so a transport retransmits
-  there.
+- The transport states when it needs a tick with `tick_interval`. The
+  connection asks after each call, in every state. On each tick, except
+  while the client authenticates, it calls `has_timed_out`, so a
+  transport retransmits there.
 - Each `TransportError` states whether it ends the connection.
 
 ## Encapsulation
