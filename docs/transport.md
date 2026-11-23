@@ -21,8 +21,10 @@ error handling.
 | `reliable_control` | Part of `Datagram`. The transport retransmits every frame that does not carry inside packets. A client tick during auth then does not resend the auth request. | no       | no         |
 | `supports_roaming` | The connection continues after a change of the local network.                                             | no       | yes        |
 
-The connection does PMTU discovery only on a datagram transport. The server
-rotates the session ID only on a transport with the wire header.
+The connection does PMTU discovery only on a datagram transport without
+`reliable_control`. A probe is a Ping, and a transport with
+`reliable_control` never loses it, so every probe size passes there. The
+server rotates the session ID only on a transport with the wire header.
 
 ## The contract of a transport
 
