@@ -1,78 +1,61 @@
-//! Downlink TCP coalescing for a TUN with no offload metadata channel.
+//! Downlink TCP coalescing for a TUN without `virtio_net_hdr` framing.
 //!
-//! Two devices land here. The Android `VpnService` fd can never have
-//! the channel: the fd handed over by `VpnService.establish()` is
-//! already attached to the tun, so `TUNSETIFF` with `IFF_VNET_HDR`
-//! fails with `EEXIST`, and SELinux blocks `TUNSETOFFLOAD` for app
-//! domains (only `TUNGETIFF` is allowed). A Linux device does not have
-//! it whenever it was opened without `enable_tun_offload`.
+//! A run of same-flow, sequence-contiguous TCP segments is merged into
+//! one oversized IPv4 packet ([`TcpGroBatch::take_raw`]) and written to
+//! the TUN once, instead of one `write()` per segment.
 //!
-//! Either way there is no `virtio_net_hdr` framing: one `write()`
-//! injects exactly one packet, and neither `gso_size` nor checksum
-//! metadata can accompany it. Where a device did negotiate that
-//! framing, the vnet-hdr path in [`super::tun`] is used instead and
-//! this module stays dormant.
+//! Two devices use this path. A device that has the framing uses the
+//! vnet-hdr path in [`super::tun`] instead.
 //!
-//! What does work — verified on Android GKI 6.6 — is that
-//! `tun_get_user()` performs no MTU check: a single oversized IPv4
-//! packet up to 65535 bytes is accepted and locally delivered intact.
-//! So instead of writing N decrypted TCP segments with N `write()`
-//! calls, a run of same-flow, sequence-contiguous segments is merged
-//! into one oversized packet ([`TcpGroBatch::take_raw`]) and written
-//! once. TCP sockets observe an identical byte stream because TCP has
-//! no packet boundaries at the socket API.
+//! - The Android `VpnService` fd. It is already attached to the tun, so
+//!   `TUNSETIFF` with `IFF_VNET_HDR` fails with `EEXIST`, and SELinux
+//!   blocks `TUNSETOFFLOAD` for app domains (only `TUNGETIFF` is
+//!   allowed).
+//! - A Linux TUN opened without `enable_tun_offload`.
 //!
-//! The constraints, in rough order of importance:
+//! Without the framing one `write()` injects exactly one packet, with
+//! no `gso_size` or checksum metadata. Coalescing still works because
+//! `tun_get_user()` does no MTU check: an oversized IPv4 packet of up
+//! to 65535 bytes is accepted and delivered locally (verified on
+//! Android GKI 6.6). TCP has no packet boundaries at the socket API, so
+//! sockets see the same byte stream.
 //!
-//! - **TCP only, unconditionally.** UDP datagram boundaries are
-//!   semantic; without `gso_size` the kernel cannot re-split, and the
-//!   receiving socket would get one fabricated datagram, breaking
-//!   QUIC, DNS, RTP and DTLS. [`TcpGroBatch`]'s predicate (a port of
-//!   the kernel's `tcp_gro_receive`) admits only IPv4 TCP payload
-//!   segments; everything else passes through 1:1.
-//! - **Locally delivered only.** These oversized packets are safe
-//!   because the local stack reassembles them; a coalesced packet that
-//!   the kernel *forwards* instead would be dropped by `ip_forward()`
-//!   with an ICMP frag-needed sent to the remote origin — which
-//!   already respects the path MTU and has nothing to fix — so its
-//!   retransmission would be coalesced and dropped again: a permanent
-//!   blackhole for that flow, not a slowdown. Nothing here can tell a
-//!   to-be-forwarded packet from a locally-delivered one, so the
-//!   condition cannot be handled per packet.
+//! Constraints:
 //!
-//!   On Android it cannot arise through this device: tethered-client
-//!   traffic is forwarded between interfaces by the kernel and never
-//!   enters the app's `VpnService` tun. On Linux it can, which is what
-//!   the `allowed` and `host_safe` gates on [`RawGro`] are for.
-//! - **Probed capability, permanent fallback.** Unbounded tun writes
-//!   are a fuzzed attack surface and a future GKI may bound the write
-//!   path, so the oversized write is probed at runtime (after
-//!   confirming via `TUNGETIFF` that the fd really has no
-//!   `IFF_VNET_HDR` framing) and never assumed. Any `EMSGSIZE`,
-//!   `EINVAL` or short write afterwards trips a permanent, logged
-//!   fallback to per-packet writes; the failed run is re-split into
-//!   its wire segments ([`RawSuperpacket::build_segment`]) so nothing
-//!   is lost. Any other error is re-split the same way but leaves
-//!   coalescing on; only `WouldBlock` drops the run.
-//! - **Strict arrival order, no buffering across batches.** A single
-//!   run accumulator coalesces only adjacent packets: anything that
-//!   cannot join the run flushes it first, and the window is opened
-//!   and flushed around one decrypt batch by the outside IO loop —
-//!   packets never wait for future traffic and no timer exists. This
-//!   also means flow A's packets are never held while flow B's pass
-//!   through, which would be read as reordering/loss.
+//! - TCP only. UDP datagram boundaries are semantic, and without
+//!   `gso_size` the kernel cannot re-split a merged datagram. Only IPv4
+//!   TCP payload segments are coalesced; everything else passes through
+//!   1:1.
+//! - Locally delivered only. A coalesced packet that the kernel
+//!   forwards is dropped by `ip_forward()`. The ICMP frag-needed goes
+//!   to the remote sender, which already respects the path MTU, so the
+//!   retransmission is coalesced and dropped again and the flow
+//!   blackholes. This cannot be detected per packet. Android's
+//!   `VpnService` tun never sees forwarded tethering traffic; on Linux
+//!   the `allowed` and `host_safe` gates on [`RawGro`] handle it.
+//! - Probed capability. A future kernel may bound tun writes, so after
+//!   a `TUNGETIFF` check that the fd has no `IFF_VNET_HDR`, one
+//!   oversized probe write is made when the first window opens. A later
+//!   `EMSGSIZE`, `EINVAL` or short write switches permanently to
+//!   per-packet writes, and the failed run is re-split into its wire
+//!   segments ([`RawSuperpacket::build_segment`]). Any other error
+//!   re-splits the run but leaves coalescing on. `WouldBlock` drops the
+//!   run.
+//! - Strict arrival order. One run accumulator merges only adjacent
+//!   packets, and a packet that cannot join the run flushes it first.
+//!   The outside IO loop opens and flushes the window around one
+//!   decrypt batch, so there are no timers and one flow is never held
+//!   behind another.
 //!
-//! Expect the kernel to log `TCP: tunN: Driver has suspect GRO
-//! implementation, TCP performance may be compromised` once per boot
-//! (`tcp_gro_dev_warn()`): the coalesced lengths correspond to no real
-//! wire segment. It is harmless, but it is one reason the default run
-//! cap ([`DEFAULT_MAX_SUPERPACKET`]) stays well below the 65535
-//! ceiling — `tcp_measure_rcv_mss()` feeds those lengths into quickack
-//! and window-growth heuristics.
+//! The kernel logs `TCP: tunN: Driver has suspect GRO implementation,
+//! TCP performance may be compromised` once per boot
+//! (`tcp_gro_dev_warn()`), because coalesced lengths match no wire
+//! segment. This is expected and harmless. `tcp_measure_rcv_mss()`
+//! feeds those lengths into quickack and window heuristics, which is
+//! why [`DEFAULT_MAX_SUPERPACKET`] stays well below 65535.
 //!
-//! The tun MTU is deliberately left at the real tunnel MTU: apps read
-//! `IP_MTU`, and QUIC would start probing oversized datagrams if it
-//! were raised.
+//! The TUN MTU stays at the real tunnel MTU: apps read `IP_MTU`, and
+//! QUIC would probe oversized datagrams if it were raised.
 
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
