@@ -430,12 +430,12 @@ impl RawGro {
                 // Not a verdict on oversized writes (e.g. `ENOBUFS`
                 // allocating the large skb), so coalescing stays on.
                 // The segments may still fit as ordinary writes:
-                // re-send them rather than lose the whole run. Any
-                // segment that also fails is counted and warned about
-                // there.
+                // re-send them rather than lose the whole run. Warned
+                // here even when every re-sent segment succeeds, so a
+                // device that keeps refusing runs is visible.
                 crate::metrics::tun_raw_gro_run_write_failed();
                 if let Some(count) = self.run_errors.hit() {
-                    tracing::debug!(
+                    tracing::warn!(
                         "coalesced run of {} segments failed to write ({count} in this \
                          streak), re-sending per segment: {err}",
                         sp.segs()

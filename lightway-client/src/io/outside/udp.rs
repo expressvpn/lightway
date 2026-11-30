@@ -246,7 +246,7 @@ impl Udp {
         match lightway_app_utils::sockopt::socket_enable_udp_gro(self.sock.as_ref()) {
             Ok(()) => tracing::info!("UDP GRO enabled on outside socket (batch receive path)"),
             Err(e) => tracing::warn!(
-                "UDP_GRO sockopt unavailable ({e}); using per-datagram receive with userspace TUN coalescing"
+                "UDP_GRO sockopt unavailable ({e}); batch receive path without kernel coalescing"
             ),
         }
     }
