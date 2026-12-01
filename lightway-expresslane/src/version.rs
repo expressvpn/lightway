@@ -1,14 +1,19 @@
 //! Negotiated ExpressLane wire version.
 
 /// ExpressLane wire version. Controls AAD length: `Version1` binds 16 bytes,
-/// `Version2` additionally binds the 2-byte flags field.
+/// `Version2` additionally binds the 2-byte flags field. `Version1` is
+/// deprecated.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum ExpresslaneVersion {
     /// Not yet negotiated
     #[default]
     Unknown = 0,
-    /// Initial ExpressLane format
+    /// Initial ExpressLane format.
+    ///
+    /// **Deprecated:** prefer `Version2`. V1 is only kept so that
+    /// negotiation can still fall back to it for older peers.
+    #[deprecated(note = "use Version2; V1 is kept only for negotiation fallback")]
     Version1 = 1,
     /// Same wire layout as V1, but the flags field is bound into the AEAD AAD.
     /// Incompatible with V1 builds.
@@ -20,6 +25,7 @@ impl ExpresslaneVersion {
     pub const MAX: Self = Self::Version2;
 }
 
+#[allow(deprecated)]
 impl From<u8> for ExpresslaneVersion {
     /// A byte this build does not recognise becomes `Unknown`, which
     /// negotiation resolves to a supported version.
@@ -44,6 +50,7 @@ mod tests {
 
     /// AAD length keys off `>= Version2`, so the ordering must hold.
     #[test]
+    #[allow(deprecated)]
     fn versions_order_by_wire_generation() {
         assert!(ExpresslaneVersion::Unknown < ExpresslaneVersion::Version1);
         assert!(ExpresslaneVersion::Version1 < ExpresslaneVersion::Version2);
@@ -54,6 +61,7 @@ mod tests {
     /// byte must survive the round trip as `Unknown` rather than be rejected -
     /// that is what lets a newer peer negotiate down to us.
     #[test]
+    #[allow(deprecated)]
     fn wire_byte_round_trips_and_unknown_bytes_collapse() {
         for v in [
             ExpresslaneVersion::Unknown,

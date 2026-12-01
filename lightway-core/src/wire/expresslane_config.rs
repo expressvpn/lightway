@@ -165,6 +165,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn try_from_wire_success() {
         let mut test_data = vec![0u8; 44];
         test_data[0] = 1; // version
@@ -194,6 +195,7 @@ mod tests {
 
     #[test_case(ExpresslaneConfig { version: ExpresslaneVersion::Version1, enabled: false, ack: false, counter: 0, key: ExpresslaneKey([0u8; 32]) }; "zero values")]
     #[test_case(ExpresslaneConfig { version: ExpresslaneVersion::Version1, enabled: true, ack: true, counter: 0x123456789abcdef0, key: ExpresslaneKey([0xffu8; 32]) }; "max values")]
+    #[allow(deprecated)]
     fn append_to_wire(config: ExpresslaneConfig) {
         let mut buf = BytesMut::new();
         config.append_to_wire(&mut buf);
@@ -208,6 +210,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn version_enum_conversions() {
         assert_eq!(ExpresslaneVersion::from(0), ExpresslaneVersion::Unknown);
         assert_eq!(ExpresslaneVersion::from(1), ExpresslaneVersion::Version1);
@@ -229,6 +232,7 @@ mod tests {
     /// either rollout direction (older talking to newer, or newer
     /// talking to older).
     #[test]
+    #[allow(deprecated)]
     fn negotiation_handles_future_peer_versions() {
         assert_eq!(ExpresslaneVersion::MAX, ExpresslaneVersion::Version2);
 
