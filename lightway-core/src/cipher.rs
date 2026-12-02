@@ -6,13 +6,13 @@ use crate::ConnectionType;
 /// Client can choose one based on hardware support
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Cipher {
-    /// AES256 cipher (default)
-    #[default]
+    /// AES256 cipher
     Aes256,
     /// Chacha20 cipher
     Chacha20,
     /// Pick [`Cipher::Aes256`] if the CPU has AES-GCM acceleration,
-    /// otherwise [`Cipher::Chacha20`]. See [`Cipher::resolve`].
+    /// otherwise [`Cipher::Chacha20`]. See [`Cipher::resolve`]. (default)
+    #[default]
     Automatic,
 }
 
