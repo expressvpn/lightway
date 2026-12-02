@@ -175,9 +175,13 @@ impl<AppState> ClientContextBuilder<AppState> {
             ConnectionType::Datagram => crate::tls::Method::DtlsClientV1_3,
         };
 
-        let tls_ctx = crate::tls::ContextBuilder::new(protocol)?
-            .with_root_certificate(root_ca)?
-            .with_cipher_list(Cipher::default().as_cipher_list(connection_type))?;
+        let tls_ctx = crate::tls::ContextBuilder::new(protocol)?.with_root_certificate(root_ca)?;
+        // BoringSSL picks the (D)TLS 1.3 cipher itself based on AES hardware
+        // support, and does not allow restricting it.
+        let tls_ctx = cfg_select! {
+            boringssl => tls_ctx,
+            _ => tls_ctx.with_cipher_list(Cipher::default().as_cipher_list(connection_type))?,
+        };
 
         Ok(Self {
             tls_ctx,
@@ -218,13 +222,21 @@ impl<AppState> ClientContextBuilder<AppState> {
     /// See [`Cipher`].
     ///
     /// BoringSSL does not support restricting the cipher suites for TLS 1.3
-    /// or DTLS 1.3, so with the `boringssl` backend this has no effect and
-    /// BoringSSL's default cipher suites are used.
+    /// or DTLS 1.3, so with the `boringssl` backend this does nothing and
+    /// BoringSSL picks the cipher based on AES hardware support.
     pub fn with_cipher(self, cipher: Cipher) -> ContextBuilderResult<Self> {
-        let tls_ctx = self
-            .tls_ctx
-            .with_cipher_list(cipher.as_cipher_list(self.connection_type))?;
-        Ok(Self { tls_ctx, ..self })
+        cfg_select! {
+            boringssl => {
+                let _ = cipher;
+                Ok(self)
+            }
+            _ => {
+                let tls_ctx = self
+                    .tls_ctx
+                    .with_cipher_list(cipher.as_cipher_list(self.connection_type))?;
+                Ok(Self { tls_ctx, ..self })
+            }
+        }
     }
 
     /// Enable expresslane data path with the given key rotation interval
