@@ -1,20 +1,48 @@
+use std::sync::LazyLock;
+
 use crate::ConnectionType;
 
 /// Cipher suite to use for Lightway connection
 /// Client can choose one based on hardware support
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Cipher {
-    /// AES256 cipher (default)
-    #[default]
+    /// AES256 cipher
     Aes256,
     /// Chacha20 cipher
     Chacha20,
+    /// Pick [`Cipher::Aes256`] if the CPU has AES-GCM acceleration,
+    /// otherwise [`Cipher::Chacha20`]. See [`Cipher::resolve`]. (default)
+    #[default]
+    Automatic,
 }
 
 impl Cipher {
+    /// Resolve [`Cipher::Automatic`] to a concrete cipher by checking the
+    /// running CPU for AES and carry-less multiply instructions, which
+    /// AES-GCM needs to run fast. Other variants are returned unchanged.
+    ///
+    /// The hardware check runs once per process and the result is cached.
+    pub fn resolve(self) -> Cipher {
+        static AUTOMATIC: LazyLock<Cipher> = LazyLock::new(|| {
+            let aes_gcm_accelerated = has_aes_gcm_acceleration();
+            let cipher = if aes_gcm_accelerated {
+                Cipher::Aes256
+            } else {
+                Cipher::Chacha20
+            };
+            tracing::info!(?cipher, aes_gcm_accelerated, "Resolved automatic cipher");
+            cipher
+        });
+
+        match self {
+            Cipher::Automatic => *AUTOMATIC,
+            cipher => cipher,
+        }
+    }
+
     /// Get the cipher list as string slice
     pub fn as_cipher_list(&self, conn_type: ConnectionType) -> &'static str {
-        match (conn_type, self) {
+        match (conn_type, self.resolve()) {
             (ConnectionType::Stream, Cipher::Aes256) => "TLS13-AES256-GCM-SHA384",
             (ConnectionType::Stream, Cipher::Chacha20) => "TLS13-CHACHA20-POLY1305-SHA256",
             (ConnectionType::Datagram, Cipher::Aes256) => {
@@ -23,7 +51,32 @@ impl Cipher {
             (ConnectionType::Datagram, Cipher::Chacha20) => {
                 "TLS13-CHACHA20-POLY1305-SHA256:ECDHE-RSA-CHACHA20-POLY1305"
             }
+            (_, Cipher::Automatic) => unreachable!("resolve() never returns Automatic"),
         }
+    }
+}
+
+/// Whether the running CPU accelerates AES-GCM (AES rounds plus the
+/// carry-less multiply used by GHASH).
+///
+/// Only the CPU is checked, so with wolfSSL this may pick AES-GCM where it
+/// runs in software: Windows arm64, 32-bit x86 and the x86_64 iOS/tvOS
+/// simulators. On Arm without these instructions wolfSSL's AES fallback is
+/// table-based, so ChaCha20 is preferred there. BoringSSL ignores the choice
+/// for TLS 1.3.
+fn has_aes_gcm_acceleration() -> bool {
+    cfg_select! {
+        any(target_arch = "x86", target_arch = "x86_64") => {
+            std::arch::is_x86_feature_detected!("aes")
+                && std::arch::is_x86_feature_detected!("pclmulqdq")
+        }
+        target_arch = "aarch64" => {
+            std::arch::is_aarch64_feature_detected!("aes")
+                && std::arch::is_aarch64_feature_detected!("pmull")
+        }
+        // 32-bit Arm uses ChaCha20: wolfSSL's AES-GCM is not hardware
+        // accelerated on 32-bit Arm builds yet.
+        _ => false,
     }
 }
 
@@ -38,6 +91,26 @@ mod tests {
     #[test_case(Cipher::Chacha20, ConnectionType::Datagram => "TLS13-CHACHA20-POLY1305-SHA256:ECDHE-RSA-CHACHA20-POLY1305")]
     fn as_cipher_list(cipher: Cipher, connection_type: ConnectionType) -> &'static str {
         cipher.as_cipher_list(connection_type)
+    }
+
+    #[test_case(Cipher::Aes256   => Cipher::Aes256)]
+    #[test_case(Cipher::Chacha20 => Cipher::Chacha20)]
+    fn resolve_keeps_explicit_cipher(cipher: Cipher) -> Cipher {
+        cipher.resolve()
+    }
+
+    #[test]
+    fn resolve_automatic_follows_hardware() {
+        let expected = if has_aes_gcm_acceleration() {
+            Cipher::Aes256
+        } else {
+            Cipher::Chacha20
+        };
+        assert_eq!(Cipher::Automatic.resolve(), expected);
+        assert_eq!(
+            Cipher::Automatic.as_cipher_list(ConnectionType::Stream),
+            expected.as_cipher_list(ConnectionType::Stream)
+        );
     }
 
     /// In-memory I/O callback that records everything the TLS stack tries to

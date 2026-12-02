@@ -556,7 +556,7 @@ impl Default for Config {
             server: String::default(),
             mode: ConnectionType::Tcp,
             server_dn: String::new(),
-            cipher: Cipher::Aes256,
+            cipher: Cipher::Automatic,
             token: None,
             user: None,
             password: None,
