@@ -216,6 +216,10 @@ impl<AppState> ClientContextBuilder<AppState> {
 
     /// Sets the cipher which should be used for Lightway connection.
     /// See [`Cipher`].
+    ///
+    /// BoringSSL does not support restricting the cipher suites for TLS 1.3
+    /// or DTLS 1.3, so with the `boringssl` backend this has no effect and
+    /// BoringSSL's default cipher suites are used.
     pub fn with_cipher(self, cipher: Cipher) -> ContextBuilderResult<Self> {
         let tls_ctx = self
             .tls_ctx
