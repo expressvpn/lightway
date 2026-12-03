@@ -74,6 +74,10 @@ fn has_aes_gcm_acceleration() -> bool {
             std::arch::is_aarch64_feature_detected!("aes")
                 && std::arch::is_aarch64_feature_detected!("pmull")
         }
+        // RISC-V uses ChaCha20: wolfSSL picks its RISC-V AES-GCM code at
+        // build time with no runtime CPU check, so our portable build only
+        // has the table-based version, which is much slower than ChaCha20.
+        any(target_arch = "riscv32", target_arch = "riscv64") => false,
         // 32-bit Arm uses ChaCha20: wolfSSL's AES-GCM is not hardware
         // accelerated on 32-bit Arm builds yet.
         _ => false,
