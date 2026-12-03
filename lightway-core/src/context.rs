@@ -19,6 +19,20 @@ use crate::{
 };
 pub use server_auth::{ServerAuth, ServerAuthArg, ServerAuthHandle, ServerAuthResult};
 
+/// Expresslane encrypts with AES-GCM, which is slow without hardware
+/// support, so it is only enabled when the CPU accelerates AES-GCM.
+fn expresslane_supported() -> bool {
+    static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+
+    let supported = crate::cipher::cpu::aes_gcm_accelerated();
+    if !supported {
+        WARN_ONCE.call_once(|| {
+            tracing::warn!("CPU lacks AES-GCM acceleration, disabling expresslane");
+        });
+    }
+    supported
+}
+
 /// An error while building a [`ClientContext`] via [`ClientContextBuilder`]
 /// or a [`ServerContext`] via [`ServerContextBuilder`].
 #[derive(Debug, Error)]
@@ -240,7 +254,12 @@ impl<AppState> ClientContextBuilder<AppState> {
     }
 
     /// Enable expresslane data path with the given key rotation interval
+    ///
+    /// Has no effect if the CPU lacks AES-GCM acceleration.
     pub fn with_expresslane(self, keys_rotation_interval: std::time::Duration) -> Self {
+        if !expresslane_supported() {
+            return self;
+        }
         Self {
             expresslane: true,
             expresslane_keys_rotation_interval: keys_rotation_interval,
@@ -552,7 +571,12 @@ impl<AppState> ServerContextBuilder<AppState> {
     }
 
     /// Enable expresslane data path with the given key rotation interval
+    ///
+    /// Has no effect if the CPU lacks AES-GCM acceleration.
     pub fn with_expresslane(self, keys_rotation_interval: std::time::Duration) -> Self {
+        if !expresslane_supported() {
+            return self;
+        }
         Self {
             expresslane: true,
             expresslane_keys_rotation_interval: keys_rotation_interval,
