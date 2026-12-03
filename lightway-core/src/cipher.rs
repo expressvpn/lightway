@@ -61,7 +61,8 @@ impl Cipher {
 pub(crate) mod cpu {
     use std::sync::LazyLock;
 
-    /// Cached result of [`super::has_aes_gcm_acceleration`].
+    /// Whether the running CPU accelerates AES-GCM. Expresslane is only
+    /// enabled when it does. Checked once per process.
     pub fn aes_gcm_accelerated() -> bool {
         static ACCELERATED: LazyLock<bool> = LazyLock::new(super::has_aes_gcm_acceleration);
         *ACCELERATED
