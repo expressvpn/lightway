@@ -19,12 +19,17 @@ use crate::{
 };
 pub use server_auth::{ServerAuth, ServerAuthArg, ServerAuthHandle, ServerAuthResult};
 
+cfg_select! {
+    test => { use crate::cipher::mock_cpu as cpu; }
+    _ => { use crate::cipher::cpu; }
+}
+
 /// Expresslane encrypts with AES-GCM, which is slow without hardware
 /// support, so it is only enabled when the CPU accelerates AES-GCM.
 fn expresslane_supported() -> bool {
     static WARN_ONCE: std::sync::Once = std::sync::Once::new();
 
-    let supported = crate::cipher::cpu::aes_gcm_accelerated();
+    let supported = cpu::aes_gcm_accelerated();
     if !supported {
         WARN_ONCE.call_once(|| {
             tracing::warn!("CPU lacks AES-GCM acceleration, disabling expresslane");
@@ -637,4 +642,45 @@ impl<AppState> ServerContextBuilder<AppState> {
 
 impl<AppState> BuilderPredicates for ServerContextBuilder<AppState> {
     type Error = ContextBuilderError;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::{InsideIpConfig, context::ip_pool::ClientIpConfig};
+
+    /// The mocked CPU check is a global, so tests that set it must not
+    /// overlap.
+    static CPU_MOCK: Mutex<()> = Mutex::new(());
+
+    struct NoIpConfig;
+
+    impl ClientIpConfig<()> for NoIpConfig {
+        fn ip_config(&self, _state: &mut (), _ip_config: InsideIpConfig) {}
+    }
+
+    fn client_builder() -> ClientContextBuilder<()> {
+        ClientContextBuilder::new(
+            ConnectionType::Datagram,
+            RootCertificate::PemBuffer(include_bytes!("../../tests/certs/ca.crt")),
+            None,
+            Arc::new(NoIpConfig),
+            |_, _, _| {},
+        )
+        .unwrap()
+    }
+
+    #[test_case::test_case(true; "accelerated")]
+    #[test_case::test_case(false; "not accelerated")]
+    fn client_expresslane_follows_aes_gcm_acceleration(accelerated: bool) {
+        let _guard = CPU_MOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = cpu::aes_gcm_accelerated_context();
+        ctx.expect().times(1).return_const(accelerated);
+
+        let builder = client_builder().with_expresslane(std::time::Duration::from_secs(1));
+
+        assert_eq!(builder.expresslane, accelerated);
+    }
 }

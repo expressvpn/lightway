@@ -56,7 +56,8 @@ impl Cipher {
     }
 }
 
-/// CPU feature checks.
+/// CPU feature checks, mocked in unit tests.
+#[cfg_attr(test, mockall::automock)]
 pub(crate) mod cpu {
     use std::sync::LazyLock;
 
