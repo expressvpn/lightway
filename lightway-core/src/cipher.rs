@@ -24,7 +24,7 @@ impl Cipher {
     /// The hardware check runs once per process and the result is cached.
     pub fn resolve(self) -> Cipher {
         static AUTOMATIC: LazyLock<Cipher> = LazyLock::new(|| {
-            let aes_gcm_accelerated = has_aes_gcm_acceleration();
+            let aes_gcm_accelerated = cpu::aes_gcm_accelerated();
             let cipher = if aes_gcm_accelerated {
                 Cipher::Aes256
             } else {
@@ -53,6 +53,17 @@ impl Cipher {
             }
             (_, Cipher::Automatic) => unreachable!("resolve() never returns Automatic"),
         }
+    }
+}
+
+/// CPU feature checks.
+pub(crate) mod cpu {
+    use std::sync::LazyLock;
+
+    /// Cached result of [`super::has_aes_gcm_acceleration`].
+    pub fn aes_gcm_accelerated() -> bool {
+        static ACCELERATED: LazyLock<bool> = LazyLock::new(super::has_aes_gcm_acceleration);
+        *ACCELERATED
     }
 }
 
