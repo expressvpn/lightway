@@ -246,7 +246,14 @@ impl<AppState> ClientContextBuilder<AppState> {
     pub fn with_cipher(self, cipher: Cipher) -> ContextBuilderResult<Self> {
         cfg_select! {
             boringssl => {
-                let _ = cipher;
+                // Every connection builds a context, so only log this once.
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| {
+                    tracing::info!(
+                        ?cipher,
+                        "Using BoringSSL, which picks the cipher itself; the configured cipher is ignored"
+                    );
+                });
                 Ok(self)
             }
             _ => {

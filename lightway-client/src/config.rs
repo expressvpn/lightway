@@ -71,6 +71,7 @@ pub struct Config {
 
     #[patch(attribute(clap(long, value_enum)))]
     #[patch(attribute(doc = r#"Cipher to use for encryption
+    Ignored with the BoringSSL backend, which picks the cipher itself
     Only used if `servers` is empty"#))]
     pub cipher: Cipher,
 
