@@ -279,7 +279,8 @@ pub struct ClientConfig<ExtAppState: Send + Sync> {
     #[cfg(desktop)]
     pub dns_config_mode: DnsConfigMode,
 
-    /// Enable Expresslane for Udp connections
+    /// Enable Expresslane for Udp connections. Ignored if the CPU lacks
+    /// AES-GCM acceleration.
     pub enable_expresslane: bool,
 
     /// Connect the outside UDP socket to the server so sends skip the

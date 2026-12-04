@@ -271,7 +271,9 @@ pub struct Config {
     #[patch(attribute(clap(long)))]
     #[patch(empty_value = false)]
     #[patch(attribute(serde(default)))]
-    #[patch(attribute(doc = "Enable Expresslane for [`ConnectionType::Udp`] connections"))]
+    #[patch(attribute(
+        doc = "Enable Expresslane for [`ConnectionType::Udp`] connections (ignored if the CPU lacks AES-GCM acceleration)"
+    ))]
     pub enable_expresslane: bool,
 
     #[cfg(apple)]

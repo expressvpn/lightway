@@ -29,7 +29,7 @@ pub use tls::{IOCallbackResult, ProtocolVersion, RootCertificate, Secret};
 
 // Reexport our own types
 pub use builder_predicates::BuilderPredicates;
-pub use cipher::Cipher;
+pub use cipher::{Cipher, cpu::aes_gcm_accelerated};
 pub use connection::{
     ClientConnectionBuilder, Connection, ConnectionActivity, ConnectionBuilderError,
     ConnectionError, ConnectionResult, Event, EventCallback, EventCallbackArg, ExpresslaneState,

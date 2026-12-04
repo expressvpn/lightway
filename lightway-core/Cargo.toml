@@ -50,6 +50,7 @@ cfg-if = "1.0.4"
 internet-checksum.workspace = true
 itertools = "0.15.0"
 lightway-app-utils.workspace = true
+mockall = "0.15.0"
 pem = "4.0.0"
 rcgen.workspace = true
 test-case.workspace = true

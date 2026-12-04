@@ -24,7 +24,7 @@ impl Cipher {
     /// The hardware check runs once per process and the result is cached.
     pub fn resolve(self) -> Cipher {
         static AUTOMATIC: LazyLock<Cipher> = LazyLock::new(|| {
-            let aes_gcm_accelerated = has_aes_gcm_acceleration();
+            let aes_gcm_accelerated = cpu::aes_gcm_accelerated();
             let cipher = if aes_gcm_accelerated {
                 Cipher::Aes256
             } else {
@@ -56,6 +56,19 @@ impl Cipher {
     }
 }
 
+/// CPU feature checks, mocked in unit tests.
+#[cfg_attr(test, mockall::automock)]
+pub(crate) mod cpu {
+    use std::sync::LazyLock;
+
+    /// Whether the running CPU accelerates AES-GCM. Expresslane is only
+    /// enabled when it does. Checked once per process.
+    pub fn aes_gcm_accelerated() -> bool {
+        static ACCELERATED: LazyLock<bool> = LazyLock::new(super::has_aes_gcm_acceleration);
+        *ACCELERATED
+    }
+}
+
 /// Whether the running CPU accelerates AES-GCM (AES rounds plus the
 /// carry-less multiply used by GHASH).
 ///
@@ -74,6 +87,10 @@ fn has_aes_gcm_acceleration() -> bool {
             std::arch::is_aarch64_feature_detected!("aes")
                 && std::arch::is_aarch64_feature_detected!("pmull")
         }
+        // RISC-V uses ChaCha20: wolfSSL picks its RISC-V AES-GCM code at
+        // build time with no runtime CPU check, so our portable build only
+        // has the table-based version, which is much slower than ChaCha20.
+        any(target_arch = "riscv32", target_arch = "riscv64") => false,
         // 32-bit Arm uses ChaCha20: wolfSSL's AES-GCM is not hardware
         // accelerated on 32-bit Arm builds yet.
         _ => false,

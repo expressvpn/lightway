@@ -17,7 +17,7 @@ use tokio::{
 use tokio_stream::StreamExt;
 pub mod common;
 use crate::common::{certgen::TestPki, packet_codec::BlackHolePacketCodecFactory};
-use crate::common::{connection::*, get_test_timeout};
+use crate::common::{connection::*, get_test_timeout, skip_without_expresslane};
 
 async fn run_test_tcp<S: TestSock>(
     cipher: Option<Cipher>,
@@ -106,6 +106,10 @@ async fn test_datagram_connection(
     enable_codec: bool,
     enable_expresslane: bool,
 ) {
+    if enable_expresslane && skip_without_expresslane() {
+        return;
+    }
+
     // Communicate over a local datagram socket for simplicity
     let (client_sock, server_sock) = UnixDatagram::pair().expect("UnixDatagram");
     let socket = socket2::SockRef::from(&client_sock);
@@ -503,6 +507,10 @@ async fn expresslane_state_reports_initial_client_state(
     enable_expresslane: bool,
     expected: ExpresslaneState,
 ) {
+    if enable_expresslane && skip_without_expresslane() {
+        return;
+    }
+
     let (client_sock, _server_sock) = UnixDatagram::pair().expect("UnixDatagram");
     let client_sock = Arc::new(TestDatagramSock(client_sock));
 
@@ -537,6 +545,10 @@ async fn expresslane_state_reports_initial_client_state(
 /// no inside/outside traffic of its own.
 #[tokio::test]
 async fn server_nudge_rotates_both_ends_while_client_is_idle() {
+    if skip_without_expresslane() {
+        return;
+    }
+
     const INTERVAL: std::time::Duration = std::time::Duration::from_millis(300);
 
     let (client_sock, server_sock) = UnixDatagram::pair().expect("UnixDatagram");
@@ -695,6 +707,10 @@ async fn server_nudge_rotates_both_ends_while_client_is_idle() {
 /// its own callback - the shared `server()` helper has no way to attach one.
 #[tokio::test]
 async fn rotate_now_suppressed_while_outstanding_reopens_after_ack() {
+    if skip_without_expresslane() {
+        return;
+    }
+
     // Larger than this test's runtime, so neither side's periodic reflexive
     // rotation ever fires on its own - only the explicit
     // rotate_expresslane_key_now() calls below produce any wire traffic.
@@ -1151,6 +1167,10 @@ impl ExpresslaneMetrics for AlwaysUnavailableStats {
 /// nothing to report must say so, not fabricate zeros.
 #[tokio::test]
 async fn zero_stats_readings_degrade_as_total_loss() {
+    if skip_without_expresslane() {
+        return;
+    }
+
     let (state, _degraded_at, reflected, _) =
         expresslane_health_probe(Some(Arc::new(AlwaysZeroStats)), None).await;
 
@@ -1170,6 +1190,10 @@ async fn zero_stats_readings_degrade_as_total_loss() {
 /// snapshots) and fail-safes on the third, never earlier.
 #[tokio::test]
 async fn failed_local_readings_skip_briefly_then_degrade() {
+    if skip_without_expresslane() {
+        return;
+    }
+
     let (state, degraded_at, reflected, _) =
         expresslane_health_probe(Some(Arc::new(AlwaysUnavailableStats)), None).await;
 
@@ -1190,6 +1214,10 @@ async fn failed_local_readings_skip_briefly_then_degrade() {
 /// and degrade, even though its own local counters read fine throughout.
 #[tokio::test]
 async fn peer_that_stops_reporting_degrades() {
+    if skip_without_expresslane() {
+        return;
+    }
+
     let (state, degraded_at, reflected, _) =
         expresslane_health_probe(None, Some(Arc::new(AlwaysUnavailableStats))).await;
 
@@ -1209,6 +1237,10 @@ async fn peer_that_stops_reporting_degrades() {
 /// rather than fall back to Inactive and keep offering expresslane.
 #[tokio::test]
 async fn server_follows_client_degrade() {
+    if skip_without_expresslane() {
+        return;
+    }
+
     let (state, _degraded_at, _reflected, server_state) =
         expresslane_health_probe(Some(Arc::new(AlwaysZeroStats)), None).await;
 
@@ -1221,6 +1253,10 @@ async fn server_follows_client_degrade() {
 /// still acks, so the client does not keep retransmitting.
 #[tokio::test]
 async fn disabled_server_ignores_expresslane_config() {
+    if skip_without_expresslane() {
+        return;
+    }
+
     struct CallCount(std::sync::atomic::AtomicUsize);
     impl<T> ExpresslaneCb<T> for CallCount {
         fn update(&self, _sid: SessionId, _data: ExpresslaneCbData, _s: &T) {

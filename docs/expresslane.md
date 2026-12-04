@@ -173,6 +173,14 @@ The feature is automatically enabled when all prerequisite conditions are satisf
 1. Datagram (UDP) transport protocol
 2. Lightway Protocol v1.3 or newer
 3. Successful key exchange completion
+4. CPU with AES-GCM acceleration (AES and carry-less multiply instructions)
+
+Expresslane currently only uses AES-256-GCM, which is slow without hardware
+support. On a CPU without these instructions, `with_expresslane` logs a
+warning and leaves Expresslane disabled, even if the configuration enables it.
+
+> **Note:** Future updates may add other ciphers (such as ChaCha20-Poly1305)
+> so that Expresslane can also run on CPUs without AES-GCM acceleration.
 
 **Automatic Fallback Behavior**:
 
