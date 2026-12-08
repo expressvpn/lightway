@@ -27,6 +27,7 @@ jobs:
       id: cargo-update
       run: |
         cargo update 2>&1 | tee /tmp/cargo-update.log
+        cargo update --manifest-path lightway-core/fuzz/Cargo.toml 2>&1 | tee -a /tmp/cargo-update.log
 
     - name: Install Nix
       uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
