@@ -6,9 +6,7 @@ name: Assign requested reviewer
 # (which is what the auto-assignment produces) become assignees.
 
 on:
-  # pull_request_target is safe here because it only runs the pinned
-  # actions/github-script action.
-  pull_request_target:
+  pull_request:
     types: [review_requested]
 
 permissions:
@@ -16,7 +14,10 @@ permissions:
 
 jobs:
   assign:
-    if: github.event.requested_reviewer != null
+    # Fork PRs get a read-only token, so the assign call cannot succeed there.
+    if: >-
+      github.event.requested_reviewer != null &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Assign reviewer to PR
