@@ -15,11 +15,11 @@ use futures::stream::{FusedStream, FuturesUnordered};
 use lightway_app_utils::{
     ConnectionTicker, DplpmtudTimer, EventStream, EventStreamCallback, connection_ticker_cb,
 };
-use lightway_core::TlsClientFactory;
 use lightway_core::{
     BuilderPredicates, ClientContextBuilder, Connection, ConnectionError, ConnectionType, Event,
     EventCallback, IOCallbackResult, InsideIOSendCallback, PluginFactoryList, State,
 };
+use lightway_core::{TlsClientFactory, TlsLibrary};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -635,10 +635,11 @@ async fn lightway_client_connect(
         ..
     } = connect_conf;
 
-    let transport = TlsClientFactory::builder(connection_type, root_ca_cert)?
-        .with_cipher(cipher.into())?
-        .enable_pq_crypto()?
-        .build();
+    let transport =
+        TlsClientFactory::builder(TlsLibrary::default(), connection_type, root_ca_cert)?
+            .with_cipher(cipher.into())?
+            .enable_pq_crypto()?
+            .build();
 
     let ctx_builder = ClientContextBuilder::new(
         Arc::new(transport),

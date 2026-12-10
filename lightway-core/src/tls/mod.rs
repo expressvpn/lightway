@@ -1,12 +1,38 @@
-//! TLS types that do not depend on the TLS library.
-
-#[cfg(all(wolfssl, boringssl))]
-compile_error!("features `wolfssl` and `boringssl` are mutually exclusive");
+//! TLS types that do not depend on the TLS library. Each connection uses
+//! one [`TlsLibrary`] that the build includes.
 
 #[cfg(not(any(wolfssl, boringssl)))]
-compile_error!("one of the `wolfssl` or `boringssl` features must be enabled");
+compile_error!("enable the `wolfssl` feature, the `boringssl` feature, or both");
 
 use std::path::Path;
+
+use crate::KeyShare;
+
+/// A TLS library that the build includes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TlsLibrary {
+    /// wolfSSL
+    #[cfg(wolfssl)]
+    #[default]
+    Wolfssl,
+    /// BoringSSL
+    #[cfg(boringssl)]
+    #[cfg_attr(not(wolfssl), default)]
+    Boringssl,
+}
+
+impl TlsLibrary {
+    /// The key share that a client offers when its configuration names
+    /// none.
+    pub fn default_key_share(self) -> KeyShare {
+        match self {
+            #[cfg(wolfssl)]
+            TlsLibrary::Wolfssl => KeyShare::P521MLKEM1024,
+            #[cfg(boringssl)]
+            TlsLibrary::Boringssl => KeyShare::X25519MLKEM768,
+        }
+    }
+}
 
 /// Get version string for the TLS libraries that the build includes.
 ///

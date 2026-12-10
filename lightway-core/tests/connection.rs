@@ -50,6 +50,7 @@ async fn run_test<S: TestSock>(
             server(
                 server_sock,
                 TestServerConfig {
+                    libraries: Libraries::default(),
                     auth,
                     pqc,
                     expresslane: enable_expresslane
@@ -64,6 +65,7 @@ async fn run_test<S: TestSock>(
             client(
                 client_sock,
                 TestClientConfig {
+                    libraries: Libraries::default(),
                     cipher,
                     pqc,
                     server_dn: None,
@@ -93,7 +95,7 @@ async fn run_test<S: TestSock>(
 )]
 #[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(KeyShare::X25519MLKEM768) }, false, false; "PQC X25519MLKEM768")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: Some(KeyShare::X25519MLKEM768) }, false, false; "server PQC disabled + X25519MLKEM768")]
-#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(KeyShare::default()) },      false, false; "PQC default keyshare")]
+#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(TlsLibrary::default().default_key_share()) },      false, false; "PQC default keyshare")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: None }, false, false; "no PQC")]
 #[test_case(Some(Cipher::Aes256),   PQCrypto { server_pqc: false, keyshare: None }, false, false; "no PQC + aes")]
 #[test_case(Some(Cipher::Chacha20), PQCrypto { server_pqc: false, keyshare: None }, false, false; "no PQC + chacha20")]
@@ -158,6 +160,7 @@ async fn inside_pkt_codec_stall_triggers_codec_downgrade() {
     let mut server_task = tokio::spawn(server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc,
             expresslane: None,
@@ -186,9 +189,13 @@ async fn inside_pkt_codec_stall_triggers_codec_downgrade() {
 
     let client = ClientContextBuilder::new(
         Arc::new(
-            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                .unwrap()
-                .build(),
+            TlsClientFactory::builder(
+                TlsLibrary::default(),
+                client_sock.connection_type(),
+                ca_cert,
+            )
+            .unwrap()
+            .build(),
         ),
         Some(Arc::new(tun)),
         Arc::new(Client),
@@ -301,7 +308,7 @@ async fn inside_pkt_codec_stall_triggers_codec_downgrade() {
 )]
 #[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(KeyShare::X25519MLKEM768) }; "PQC X25519MLKEM768")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: Some(KeyShare::X25519MLKEM768) }; "server PQC disabled + X25519MLKEM768")]
-#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(KeyShare::default()) };      "PQC default keyshare")]
+#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(TlsLibrary::default().default_key_share()) };      "PQC default keyshare")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: None }; "no PQC")]
 #[test_case(Some(Cipher::Aes256),   PQCrypto { server_pqc: false, keyshare: None }; "no PQC + aes")]
 #[test_case(Some(Cipher::Chacha20), PQCrypto { server_pqc: false, keyshare: None }; "no PQC + chacha20")]
@@ -398,7 +405,7 @@ async fn test_stream_connection_versioned_token() {
 
 #[test_case(None; "No server domain name")]
 #[test_case(Some(TestPki::SERVER_DOMAIN); "Valid server domain name")]
-#[cfg_attr(boringssl, test_case(Some("invalid") => panics "Transport Error: Fatal error: DomainNameMismatch"; "Invalid server domain name"))]
+#[cfg_attr(not(wolfssl), test_case(Some("invalid") => panics "Transport Error: Fatal error: DomainNameMismatch"; "Invalid server domain name"))]
 #[cfg_attr(wolfssl, test_case(Some("invalid") => panics "Transport Error: Fatal: Domain name mismatch"; "Invalid server domain name"))]
 #[tokio::test]
 async fn test_server_dn(server_dn: Option<&str>) {
@@ -423,6 +430,7 @@ async fn test_server_dn(server_dn: Option<&str>) {
                 server(
                     server_sock,
                     TestServerConfig {
+                        libraries: Libraries::default(),
                         auth,
                         pqc,
                         expresslane: None,
@@ -437,6 +445,7 @@ async fn test_server_dn(server_dn: Option<&str>) {
             client(
                 client_sock,
                 TestClientConfig {
+                    libraries: Libraries::default(),
                     cipher: None,
                     pqc,
                     server_dn,
@@ -471,9 +480,13 @@ async fn mark_offload_activity_bumps_by_rule() {
 
     let mut conn = ClientContextBuilder::new(
         Arc::new(
-            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                .unwrap()
-                .build(),
+            TlsClientFactory::builder(
+                TlsLibrary::default(),
+                client_sock.connection_type(),
+                ca_cert,
+            )
+            .unwrap()
+            .build(),
         ),
         None,
         Arc::new(Client),
@@ -524,9 +537,13 @@ async fn expresslane_state_reports_initial_client_state(
 
     let conn = ClientContextBuilder::new(
         Arc::new(
-            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                .unwrap()
-                .build(),
+            TlsClientFactory::builder(
+                TlsLibrary::default(),
+                client_sock.connection_type(),
+                ca_cert,
+            )
+            .unwrap()
+            .build(),
         ),
         None,
         Arc::new(Client),
@@ -580,6 +597,7 @@ async fn server_nudge_rotates_both_ends_while_client_is_idle() {
     let server_task = server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc: PQCrypto {
                 server_pqc: false,
@@ -606,9 +624,13 @@ async fn server_nudge_rotates_both_ends_while_client_is_idle() {
 
         let conn = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    client_sock.connection_type(),
+                    ca_cert,
+                )
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(tun)),
             Arc::new(Client),
@@ -769,6 +791,7 @@ async fn rotate_now_suppressed_while_outstanding_reopens_after_ack() {
         let auth = Arc::new(TestAuth::default());
 
         let transport = TlsServerFactory::new(
+            TlsLibrary::default(),
             server_sock.connection_type(),
             server_cert,
             server_key,
@@ -811,9 +834,13 @@ async fn rotate_now_suppressed_while_outstanding_reopens_after_ack() {
 
         let conn = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    client_sock.connection_type(),
+                    ca_cert,
+                )
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(client_tun)),
             Arc::new(Client),
@@ -1011,6 +1038,7 @@ async fn expresslane_health_probe_with<R>(
     let server_task = server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc,
             expresslane: Some(DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL),
@@ -1031,14 +1059,18 @@ async fn expresslane_health_probe_with<R>(
 
         let client = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                    .unwrap()
-                    // Match the shared client helper: the server asserts the
-                    // negotiated curve against PQCrypto::expected_curve,
-                    // which assumes this.
-                    .enable_pq_crypto()
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    client_sock.connection_type(),
+                    ca_cert,
+                )
+                .unwrap()
+                // Match the shared client helper: the server asserts the
+                // negotiated curve against PQCrypto::expected_curve,
+                // which assumes this.
+                .enable_pq_crypto()
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(tun)),
             Arc::new(Client),
@@ -1363,6 +1395,7 @@ async fn disabled_server_ignores_expresslane_config() {
     let server_task = server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc: PQCrypto {
                 server_pqc: false,
@@ -1387,9 +1420,13 @@ async fn disabled_server_ignores_expresslane_config() {
 
         let conn = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    client_sock.connection_type(),
+                    ca_cert,
+                )
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(tun)),
             Arc::new(Client),
@@ -1482,6 +1519,7 @@ async fn idle_client_acknowledges_session_id_rotation_with_its_pong() {
     let server_task = server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc: PQCrypto {
                 server_pqc: false,
@@ -1506,9 +1544,13 @@ async fn idle_client_acknowledges_session_id_rotation_with_its_pong() {
 
         let conn = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    client_sock.connection_type(),
+                    ca_cert,
+                )
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(tun)),
             Arc::new(Client),
@@ -1611,6 +1653,7 @@ async fn client_ignores_session_id_of_replayed_or_corrupted_packets() {
     let server_task = server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc: PQCrypto {
                 server_pqc: false,
@@ -1635,9 +1678,13 @@ async fn client_ignores_session_id_of_replayed_or_corrupted_packets() {
 
         let conn = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    client_sock.connection_type(),
+                    ca_cert,
+                )
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(tun)),
             Arc::new(Client),
@@ -1745,6 +1792,7 @@ async fn a_rejected_transport_packet_is_not_outside_activity() {
     let server_task = server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc: PQCrypto {
                 server_pqc: false,
@@ -1769,9 +1817,13 @@ async fn a_rejected_transport_packet_is_not_outside_activity() {
 
         let conn = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    client_sock.connection_type(),
+                    ca_cert,
+                )
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(tun)),
             Arc::new(Client),
@@ -1950,6 +2002,7 @@ async fn pmtud_reports_status_changes() {
     let mut server_task = tokio::spawn(server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc,
             expresslane: None,
@@ -1975,9 +2028,13 @@ async fn pmtud_reports_status_changes() {
 
     let client = ClientContextBuilder::new(
         Arc::new(
-            TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
-                .unwrap()
-                .build(),
+            TlsClientFactory::builder(
+                TlsLibrary::default(),
+                client_sock.connection_type(),
+                ca_cert,
+            )
+            .unwrap()
+            .build(),
         ),
         Some(Arc::new(tun)),
         Arc::new(Client),
@@ -2173,6 +2230,7 @@ async fn a_blocked_pmtud_probe_never_leaves_without_probe_mode() {
     let mut server_task = tokio::spawn(server(
         server_sock,
         TestServerConfig {
+            libraries: Libraries::default(),
             auth,
             pqc: PQCrypto {
                 server_pqc: false,
@@ -2198,9 +2256,13 @@ async fn a_blocked_pmtud_probe_never_leaves_without_probe_mode() {
 
     let client = ClientContextBuilder::new(
         Arc::new(
-            TlsClientFactory::builder(client_sock.connection_type(), pki.root_ca())
-                .unwrap()
-                .build(),
+            TlsClientFactory::builder(
+                TlsLibrary::default(),
+                client_sock.connection_type(),
+                pki.root_ca(),
+            )
+            .unwrap()
+            .build(),
         ),
         Some(Arc::new(tun)),
         Arc::new(Client),
@@ -2315,9 +2377,13 @@ async fn a_failed_send_still_sends_the_other_records() {
         let (ticker, _ticker_task) = ConnectionTicker::new();
         let result = ClientContextBuilder::new(
             Arc::new(
-                TlsClientFactory::builder(ConnectionType::Datagram, pki.root_ca())
-                    .unwrap()
-                    .build(),
+                TlsClientFactory::builder(
+                    TlsLibrary::default(),
+                    ConnectionType::Datagram,
+                    pki.root_ca(),
+                )
+                .unwrap()
+                .build(),
             ),
             Some(Arc::new(tun)),
             Arc::new(Client),
@@ -2396,9 +2462,13 @@ fn a_failed_retransmit_keeps_the_dtls_timer() {
     });
     let mut client = ClientContextBuilder::new(
         Arc::new(
-            TlsClientFactory::builder(ConnectionType::Datagram, pki.root_ca())
-                .unwrap()
-                .build(),
+            TlsClientFactory::builder(
+                TlsLibrary::default(),
+                ConnectionType::Datagram,
+                pki.root_ca(),
+            )
+            .unwrap()
+            .build(),
         ),
         None,
         Arc::new(NoIpConfig),
@@ -2476,9 +2546,10 @@ async fn a_transport_gets_the_whole_udp_payload() {
 #[test]
 fn a_dtls_transport_keeps_room_for_the_wire_header() {
     let ca_cert = TestPki::get_valid(2, RsaKeySize::_2048).root_ca();
-    let factory = TlsClientFactory::builder(ConnectionType::Datagram, ca_cert)
-        .unwrap()
-        .build();
+    let factory =
+        TlsClientFactory::builder(TlsLibrary::default(), ConnectionType::Datagram, ca_cert)
+            .unwrap()
+            .build();
 
     let transport = factory
         .connect(
