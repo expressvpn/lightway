@@ -280,7 +280,16 @@ pub(crate) mod mock {
     pub(crate) fn make_connected_tls_pair_with(
         client_config: impl FnOnce(SessionConfig<TcpIOCallbacks>) -> SessionConfig<TcpIOCallbacks>,
     ) -> (Session<TcpIOCallbacks>, Session<TcpIOCallbacks>) {
-        let client_ctx = ContextBuilder::new(Method::TlsClientV1_3)
+        make_connected_tls_pair_with_method(Method::TlsClientV1_3, client_config)
+    }
+
+    /// Like [`make_connected_tls_pair_with`], with the client built from
+    /// `client_method`. The server is always TLS 1.3.
+    pub(crate) fn make_connected_tls_pair_with_method(
+        client_method: Method,
+        client_config: impl FnOnce(SessionConfig<TcpIOCallbacks>) -> SessionConfig<TcpIOCallbacks>,
+    ) -> (Session<TcpIOCallbacks>, Session<TcpIOCallbacks>) {
+        let client_ctx = ContextBuilder::new(client_method)
             .unwrap()
             .with_root_certificate(RootCertificate::Asn1Buffer(root_cert()))
             .unwrap()
