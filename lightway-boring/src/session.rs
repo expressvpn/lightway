@@ -510,11 +510,11 @@ mod tests {
     use super::Session;
     use crate::test_utils::mock::{
         MockIOAdapter, TcpIOCallbacks, UdpIOCallbacks, make_connected_dtls_pair,
-        make_connected_tls_pair, make_connected_tls_pair_with,
+        make_connected_tls_pair, make_connected_tls_pair_with, make_connected_tls_pair_with_method,
     };
     use crate::{
         ContextBuilder, CurveGroup, IOCallbackResult, IOCallbacks, KeyShareOffer, Method, Poll,
-        SessionConfig,
+        ProtocolVersion, SessionConfig,
     };
     use std::time::Duration;
 
@@ -928,6 +928,55 @@ mod tests {
         assert!(
             !contains(&wire),
             "checked_domain_name leaked into the ClientHello as SNI"
+        );
+    }
+
+    /// The version-flexible client must take TLS 1.3 when the server has it.
+    #[test]
+    fn test_tls_client_negotiates_tls13_when_offered() {
+        let (client, server) = make_connected_tls_pair_with_method(Method::TlsClient, |c| c);
+        assert_eq!(client.version(), ProtocolVersion::TlsV1_3);
+        assert_eq!(server.version(), ProtocolVersion::TlsV1_3);
+    }
+
+    /// The version-flexible client must offer TLS 1.3 and TLS 1.2, so a
+    /// TLS 1.2-only server can still pick 1.2. The pinned clients offer one.
+    #[test]
+    fn test_tls_client_offers_tls13_and_tls12() {
+        let capture_client_hello = |method: Method| {
+            let ctx = ContextBuilder::new(method).unwrap().build();
+            let (client_io, mut peer_io) = TcpIOCallbacks::pair();
+            let mut session = ctx.new_session(SessionConfig::new(client_io)).unwrap();
+            let _ = session.try_negotiate();
+
+            let mut wire = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let IOCallbackResult::Ok(n) = peer_io.recv(&mut buf) {
+                wire.extend_from_slice(&buf[..n]);
+            }
+            assert!(!wire.is_empty(), "no ClientHello captured");
+            wire
+        };
+
+        // The supported_versions extension (type 0x002b) lists the offered
+        // versions, highest first: TLS 1.3 is 0x0304, TLS 1.2 is 0x0303.
+        let offers = |wire: &[u8], versions: &[u8]| {
+            let mut extension = vec![0x00, 0x2b, 0x00, versions.len() as u8 + 1];
+            extension.push(versions.len() as u8);
+            extension.extend_from_slice(versions);
+            wire.windows(extension.len()).any(|w| w == extension)
+        };
+
+        let wire = capture_client_hello(Method::TlsClient);
+        assert!(
+            offers(&wire, &[0x03, 0x04, 0x03, 0x03]),
+            "TlsClient must offer TLS 1.3 then TLS 1.2"
+        );
+
+        let wire = capture_client_hello(Method::TlsClientV1_3);
+        assert!(
+            offers(&wire, &[0x03, 0x04]),
+            "TlsClientV1_3 must offer TLS 1.3 only"
         );
     }
 }

@@ -38,9 +38,10 @@ impl ContextBuilder {
     /// Create a new BoringSSL context builder
     pub fn new(method: Method) -> std::result::Result<Self, NewContextBuilderError> {
         let mut builder = match method {
-            Method::TlsClientV1_3 | Method::TlsServerV1_3 | Method::TlsClientV1_2 => {
-                SslContext::builder(SslMethod::tls())
-            }
+            Method::TlsClient
+            | Method::TlsClientV1_3
+            | Method::TlsServerV1_3
+            | Method::TlsClientV1_2 => SslContext::builder(SslMethod::tls()),
             Method::DtlsClientV1_3 | Method::DtlsServerV1_3 => {
                 SslContext::builder(SslMethod::dtls())
             }
@@ -54,20 +55,26 @@ impl ContextBuilder {
             builder.set_verify(SslVerifyMode::SslVerifyPeer.into());
         }
 
-        // Pin the context to the requested protocol version
+        // Pin the context to the requested protocol version, or to the
+        // TLS 1.2..=1.3 range for the version-flexible client.
         {
-            let version = match method {
-                Method::TlsClientV1_3 | Method::TlsServerV1_3 => SslVersion::TLS1_3,
-                Method::DtlsClientV1_3 | Method::DtlsServerV1_3 => SslVersion::DTLS1_3,
-                Method::TlsClientV1_2 => SslVersion::TLS1_2,
+            let (min, max) = match method {
+                Method::TlsClient => (SslVersion::TLS1_2, SslVersion::TLS1_3),
+                Method::TlsClientV1_3 | Method::TlsServerV1_3 => {
+                    (SslVersion::TLS1_3, SslVersion::TLS1_3)
+                }
+                Method::DtlsClientV1_3 | Method::DtlsServerV1_3 => {
+                    (SslVersion::DTLS1_3, SslVersion::DTLS1_3)
+                }
+                Method::TlsClientV1_2 => (SslVersion::TLS1_2, SslVersion::TLS1_2),
             };
 
             builder
-                .set_min_proto_version(Some(version))
+                .set_min_proto_version(Some(min))
                 .map_err(|e| NewContextBuilderError(e.to_string()))?;
 
             builder
-                .set_max_proto_version(Some(version))
+                .set_max_proto_version(Some(max))
                 .map_err(|e| NewContextBuilderError(e.to_string()))?;
         }
 
@@ -187,7 +194,8 @@ impl ContextBuilder {
     /// BoringSSL's (D)TLS 1.3 ciphersuites are fixed and cannot be
     /// restricted via `SSL_CTX_set_cipher_list`, so wolfSSL-style
     /// `TLS13-*` entries are dropped with a warning. Only the remaining
-    /// TLS 1.2 entries are applied.
+    /// TLS 1.2 entries are applied. For [`Method::TlsClient`] that means
+    /// the list only takes effect if the server picks TLS 1.2.
     pub fn with_cipher_list(mut self, cipher_list: &str) -> Result<Self> {
         if self.method.is_v1_3() {
             tracing::warn!(
@@ -308,7 +316,9 @@ mod tests {
 
     #[test]
     fn context_builder_all_methods() {
-        // All four Method variants must construct a valid context without error.
+        // Every Method variant must construct a valid context without error.
+        ContextBuilder::new(Method::TlsClient).unwrap().build();
+        ContextBuilder::new(Method::TlsClientV1_2).unwrap().build();
         ContextBuilder::new(Method::TlsClientV1_3).unwrap().build();
         ContextBuilder::new(Method::TlsServerV1_3).unwrap().build();
         ContextBuilder::new(Method::DtlsClientV1_3).unwrap().build();

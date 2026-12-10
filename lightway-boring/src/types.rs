@@ -10,6 +10,10 @@ use super::error::{Error, TlsError};
 /// Protocol method for TLS/DTLS connections
 #[derive(Debug, Clone, Copy)]
 pub enum Method {
+    /// TLS client (TCP) that offers TLS 1.3 and falls back to TLS 1.2,
+    /// whichever is the highest the server supports. Same name and
+    /// behaviour as the wolfSSL backend's `Method::TlsClient`.
+    TlsClient,
     /// TLS 1.2 client (TCP)
     TlsClientV1_2,
     /// TLS 1.3 client (TCP)
@@ -28,20 +32,29 @@ impl Method {
     }
     pub fn is_tls(self) -> bool {
         match self {
-            Method::TlsClientV1_2 | Method::TlsServerV1_3 | Method::TlsClientV1_3 => true,
+            Method::TlsClient
+            | Method::TlsClientV1_2
+            | Method::TlsServerV1_3
+            | Method::TlsClientV1_3 => true,
             Method::DtlsClientV1_3 | Method::DtlsServerV1_3 => false,
         }
     }
+    /// Whether the method can only negotiate (D)TLS 1.3.
+    ///
+    /// [`Method::TlsClient`] may end up on TLS 1.2, so it is not.
     pub fn is_v1_3(self) -> bool {
         match self {
-            Method::TlsClientV1_2 => false,
+            Method::TlsClient | Method::TlsClientV1_2 => false,
             Method::TlsClientV1_3 | Method::TlsServerV1_3 => true,
             Method::DtlsClientV1_3 | Method::DtlsServerV1_3 => true,
         }
     }
     pub fn is_server(self) -> bool {
         match self {
-            Method::TlsClientV1_2 | Method::DtlsClientV1_3 | Method::TlsClientV1_3 => false,
+            Method::TlsClient
+            | Method::TlsClientV1_2
+            | Method::DtlsClientV1_3
+            | Method::TlsClientV1_3 => false,
             Method::TlsServerV1_3 | Method::DtlsServerV1_3 => true,
         }
     }
