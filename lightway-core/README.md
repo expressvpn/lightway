@@ -1,9 +1,9 @@
 # lightway-core
 
-## TLS backends
+## TLS libraries
 
-lightway-core supports two TLS/DTLS backends (defaults to wolfssl), selected at compile time.
-See [docs/tls_backends.md](../docs/tls_backends.md) for details.
+lightway-core supports two TLS/DTLS libraries (defaults to wolfssl), selected at startup.
+See [docs/tls_libraries.md](../docs/tls_libraries.md) for details.
 
 ## Fuzzing
 

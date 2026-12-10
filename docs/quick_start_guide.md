@@ -46,10 +46,11 @@ curl -fL "https://github.com/expressvpn/lightway/releases/download/lightway-nigh
 chmod +x lightway-server
 ```
 
-Binaries are published per TLS backend: the `-wolfssl` binaries use wolfSSL,
-the main and recommended backend, while the `-boringssl-beta` binaries are
-built with the newly supported BoringSSL backend. See
-[TLS backends](./tls_backends.md) for details.
+Binaries are published per TLS library. The x86_64 `-wolfssl` binaries
+include wolfSSL and BoringSSL, and use wolfSSL, the main and recommended
+library, unless `tls_library` selects BoringSSL. The `-boringssl-beta`
+binaries include only the newly supported BoringSSL library. See
+[TLS libraries](./tls_libraries.md) for details.
 
 ### 2. Download the Setup Script
 

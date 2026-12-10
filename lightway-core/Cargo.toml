@@ -10,7 +10,7 @@ readme = "README.md"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["wolfssl"]
+default = ["wolfssl", "boringssl"]
 # Enable additional APIs to support wire protocol fuzzing
 fuzzing_api = []
 wolfssl = ["dep:wolfssl", "wolfssl/system_ca_certs", "wolfssl/postquantum"]

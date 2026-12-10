@@ -16,7 +16,7 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["wolfssl"]
+default = ["wolfssl", "boringssl"]
 mobile = ["uniffi", "tracing-core", "tracing-panic"]
 mobile-test = [ "mobile" ]  # Only mock struct, no uniffi structs
 boringssl = ["lightway-app-utils/boringssl"]

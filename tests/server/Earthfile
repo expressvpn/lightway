@@ -9,7 +9,7 @@ build-container:
     IF [ -n "$BACKEND" ]
         COPY (../..+build-backend/lightway-server --BACKEND=$BACKEND --EXTRA_FEATURES=$EXTRA_FEATURES) .
     ELSE
-        COPY (../..+build-wolfssl/lightway-server --debian=$debian) .
+        COPY (../..+build/lightway-server --debian=$debian) .
     END
     COPY --dir --chmod 0660 ../certs+server/* tests/certs/
     COPY --dir --chmod 0660 lwpasswd tests/server/lwpasswd
