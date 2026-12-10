@@ -20,16 +20,29 @@ use crate::common::{certgen::TestPki, packet_codec::BlackHolePacketCodecFactory}
 use crate::common::{connection::*, get_test_timeout, skip_without_expresslane};
 
 async fn run_test_tcp<S: TestSock>(
+    libraries: Libraries,
     cipher: Option<Cipher>,
     pqc: PQCrypto,
     server_sock: Arc<S>,
     client_sock: Arc<S>,
 ) -> Arc<Mutex<Option<AuthMethod>>> {
     // Inside packet codec is only supported by Lightway UDP
-    run_test(cipher, pqc, server_sock, client_sock, false, false, false).await
+    run_test(
+        libraries,
+        cipher,
+        pqc,
+        server_sock,
+        client_sock,
+        false,
+        false,
+        false,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_test<S: TestSock>(
+    libraries: Libraries,
     cipher: Option<Cipher>,
     pqc: PQCrypto,
     server_sock: Arc<S>,
@@ -50,7 +63,7 @@ async fn run_test<S: TestSock>(
             server(
                 server_sock,
                 TestServerConfig {
-                    libraries: Libraries::default(),
+                    libraries,
                     auth,
                     pqc,
                     expresslane: enable_expresslane
@@ -65,7 +78,7 @@ async fn run_test<S: TestSock>(
             client(
                 client_sock,
                 TestClientConfig {
-                    libraries: Libraries::default(),
+                    libraries,
                     cipher,
                     pqc,
                     server_dn: None,
@@ -123,6 +136,7 @@ async fn test_datagram_connection(
     let client_sock = Arc::new(TestDatagramSock(client_sock));
 
     run_test(
+        Libraries::default(),
         cipher,
         pqc,
         server_sock,
@@ -323,7 +337,95 @@ async fn test_stream_connection(cipher: Option<Cipher>, pqc: PQCrypto) {
     // started, else we'll get a `WouldBlock`.
     let _ = client_sock.writable().await;
 
-    run_test_tcp(cipher, pqc, server_sock, client_sock).await;
+    run_test_tcp(Libraries::default(), cipher, pqc, server_sock, client_sock).await;
+}
+
+/// The client uses `client`, and the server uses the other library.
+/// Each case sets a key share, as the Lightway clients do. `None` gives
+/// the default key share of the client library. A BoringSSL client that
+/// offers its built-in default share does not complete a DTLS handshake
+/// with a wolfSSL server.
+#[cfg(all(wolfssl, boringssl))]
+fn across(
+    client: TlsLibrary,
+    server_pqc: bool,
+    keyshare: Option<KeyShare>,
+) -> (Libraries, PQCrypto) {
+    let server = match client {
+        TlsLibrary::Wolfssl => TlsLibrary::Boringssl,
+        TlsLibrary::Boringssl => TlsLibrary::Wolfssl,
+    };
+    let keyshare = keyshare.unwrap_or(client.default_key_share());
+    (
+        Libraries { client, server },
+        PQCrypto {
+            server_pqc,
+            keyshare: Some(keyshare),
+        },
+    )
+}
+
+#[cfg(all(wolfssl, boringssl))]
+#[test_case::test_matrix(
+    [TlsLibrary::Wolfssl, TlsLibrary::Boringssl],
+    [false, true],
+    [Some(KeyShare::X25519MLKEM768), None],
+    [false, true]
+)]
+#[tokio::test]
+async fn test_datagram_connection_across_libraries(
+    client: TlsLibrary,
+    server_pqc: bool,
+    keyshare: Option<KeyShare>,
+    enable_expresslane: bool,
+) {
+    if enable_expresslane && skip_without_expresslane() {
+        return;
+    }
+
+    let (client_sock, server_sock) = UnixDatagram::pair().expect("UnixDatagram");
+    let socket = socket2::SockRef::from(&client_sock);
+    socket.set_recv_buffer_size(1024 * 256).unwrap();
+    let socket = socket2::SockRef::from(&server_sock);
+    socket.set_recv_buffer_size(1024 * 256).unwrap();
+
+    let server_sock = Arc::new(TestDatagramSock(server_sock));
+    let client_sock = Arc::new(TestDatagramSock(client_sock));
+
+    let (libraries, pqc) = across(client, server_pqc, keyshare);
+    run_test(
+        libraries,
+        None,
+        pqc,
+        server_sock,
+        client_sock,
+        false,
+        enable_expresslane,
+        false,
+    )
+    .await;
+}
+
+#[cfg(all(wolfssl, boringssl))]
+#[test_case::test_matrix(
+    [TlsLibrary::Wolfssl, TlsLibrary::Boringssl],
+    [false, true],
+    [Some(KeyShare::X25519MLKEM768), None]
+)]
+#[tokio::test]
+async fn test_stream_connection_across_libraries(
+    client: TlsLibrary,
+    server_pqc: bool,
+    keyshare: Option<KeyShare>,
+) {
+    let (client_sock, server_sock) = UnixStream::pair().expect("UnixStream");
+    let server_sock = Arc::new(TestStreamSock(server_sock));
+    let client_sock = Arc::new(TestStreamSock(client_sock));
+
+    let _ = client_sock.writable().await;
+
+    let (libraries, pqc) = across(client, server_pqc, keyshare);
+    run_test_tcp(libraries, None, pqc, server_sock, client_sock).await;
 }
 
 /// Drive an end-to-end UDP connection that uses
@@ -346,6 +448,7 @@ async fn test_datagram_connection_versioned_token() {
         keyshare: None,
     };
     let last_method = run_test(
+        Libraries::default(),
         None,
         pqc,
         server_sock,
@@ -383,6 +486,7 @@ async fn test_stream_connection_versioned_token() {
         keyshare: None,
     };
     let last_method = run_test(
+        Libraries::default(),
         None,
         pqc,
         server_sock,
