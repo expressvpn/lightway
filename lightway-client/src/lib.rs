@@ -229,8 +229,12 @@ pub struct ClientConfig<ExtAppState: Send + Sync> {
     /// DNS IP to use in Tun device
     pub tun_dns_ip: Ipv4Addr,
 
-    /// Key share group for post-quantum key exchange
-    pub keyshare: KeyShare,
+    /// Key share group for post-quantum key exchange. `None` offers the
+    /// default key share of `tls_library`.
+    pub keyshare: Option<KeyShare>,
+
+    /// TLS library to use for connections
+    pub tls_library: TlsLibrary,
 
     /// Interval between keepalives
     pub keepalive_interval: Duration,
@@ -424,6 +428,7 @@ impl<ExtAppState: Send + Sync> ClientConfig<ExtAppState> {
             tun_peer_ip: config.tun_peer_ip,
             tun_dns_ip: config.tun_dns_ip,
             keyshare: config.keyshare,
+            tls_library: config.tls_library.into(),
             enable_expresslane: config.enable_expresslane,
             #[cfg(apple)]
             enable_connected_udp: config.enable_connected_udp,
@@ -1942,7 +1947,7 @@ pub async fn connect<
         };
 
     let transport = TlsClientFactory::builder(
-        TlsLibrary::default(),
+        config.tls_library,
         connection_type,
         RootCertificate::PemBuffer(cert_content.as_bytes()),
     )?
@@ -1993,7 +1998,11 @@ pub async fn connect<
             |b, sni| b.with_sni_header(sni),
         )
         .when(enable_pmtud, |b| b.with_pmtud_timer(pmtud_timer))
-        .with_pq_crypto(config.keyshare.into())
+        .with_pq_crypto(
+            config
+                .keyshare
+                .map_or(config.tls_library.default_key_share(), Into::into),
+        )
         .when(outside_io.empty_first_key_share(), |b| {
             b.with_no_key_shares()
         });
