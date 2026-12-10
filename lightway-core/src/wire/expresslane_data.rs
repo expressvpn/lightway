@@ -92,3 +92,27 @@ impl PooledCipher for TlsAesGcm {
 
 /// The concrete session type lightway-core uses.
 pub(crate) type ExpresslaneData = lightway_expresslane::ExpresslaneSession<PooledAead<TlsAesGcm>>;
+
+#[cfg(all(test, wolfssl, boringssl))]
+mod tests {
+    use super::*;
+
+    /// A peer with a BoringSSL-only build seals and opens with the
+    /// AES-GCM of BoringSSL.
+    #[test]
+    fn each_library_opens_what_the_other_seals() {
+        let key = [7u8; EXPRESSLANE_KEY_SIZE];
+        let mut wolfssl = wolfssl::Aes256Gcm::new().unwrap();
+        wolfssl.set_key(key).unwrap();
+        let mut boringssl = boringssl::Aes256Gcm::new().unwrap();
+        boringssl.set_key(key).unwrap();
+
+        let (ct, tag) = wolfssl.encrypt([1u8; 12], b"hello", b"aad").unwrap();
+        let pt = boringssl.decrypt([1u8; 12], &ct, b"aad", &tag).unwrap();
+        assert_eq!(&pt[..], b"hello");
+
+        let (ct, tag) = boringssl.encrypt([2u8; 12], b"hello", b"aad").unwrap();
+        let pt = wolfssl.decrypt([2u8; 12], &ct, b"aad", &tag).unwrap();
+        assert_eq!(&pt[..], b"hello");
+    }
+}

@@ -51,7 +51,7 @@ use crate::route_manager::{RepinState, RouteManager, RouteMode, RouteUpdater};
 use lightway_core::MAX_IO_BATCH_SIZE;
 pub use lightway_core::{
     AuthMethod, DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL, MAX_INSIDE_MTU, MAX_OUTSIDE_MTU,
-    PluginFactoryError, PluginFactoryList, RootCertificate, Version,
+    PluginFactoryError, PluginFactoryList, RootCertificate, TlsLibrary, Version,
 };
 #[cfg(feature = "debug")]
 // re-export so client app does not need to depend on lightway-core
@@ -1942,6 +1942,7 @@ pub async fn connect<
         };
 
     let transport = TlsClientFactory::builder(
+        TlsLibrary::default(),
         connection_type,
         RootCertificate::PemBuffer(cert_content.as_bytes()),
     )?

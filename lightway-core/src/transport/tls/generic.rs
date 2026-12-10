@@ -7,7 +7,8 @@ use bytes::BytesMut;
 use super::io_adapter::TlsIOAdapter;
 use super::library::{Context, ContextBuilder, Library, Session, SessionOptions, TlsPoll};
 use super::{
-    TLS_TICK_DTLS13_QUICK_TIMEOUT_DIVISOR, TLS_TICK_INTERVAL_DIVISOR, TlsFactoryError, record_size,
+    ClientBuilder, ServerTransportFactory, TLS_TICK_DTLS13_QUICK_TIMEOUT_DIVISOR,
+    TLS_TICK_INTERVAL_DIVISOR, TlsFactoryError, record_size,
 };
 use crate::transport::{
     ClientTransportArgs, ClientTransportFactory, Delivery, Poll, PollResult, Transport,
@@ -35,28 +36,36 @@ impl<L: Library> ClientFactoryBuilder<L> {
             connection_type,
         })
     }
+}
 
-    pub(crate) fn with_cipher(self, cipher: Cipher) -> Result<Self, TlsFactoryError> {
+impl<L: Library> ClientBuilder for ClientFactoryBuilder<L> {
+    fn with_cipher(
+        self: Box<Self>,
+        cipher: Cipher,
+    ) -> Result<Box<dyn ClientBuilder>, TlsFactoryError> {
         let tls_ctx = self.tls_ctx.with_cipher(cipher, self.connection_type)?;
-        Ok(Self { tls_ctx, ..self })
+        Ok(Box::new(Self { tls_ctx, ..*self }))
     }
 
-    pub(crate) fn enable_pq_crypto(self) -> Result<Self, TlsFactoryError> {
+    fn enable_pq_crypto(self: Box<Self>) -> Result<Box<dyn ClientBuilder>, TlsFactoryError> {
         let tls_ctx = self.tls_ctx.enable_pq_crypto()?;
-        Ok(Self { tls_ctx, ..self })
+        Ok(Box::new(Self { tls_ctx, ..*self }))
     }
 
     #[cfg(feature = "debug")]
-    pub(crate) fn with_key_logger(self, keylog: crate::tls::Tls13SecretCallbacksArg) -> Self {
+    fn with_key_logger(
+        self: Box<Self>,
+        keylog: crate::tls::Tls13SecretCallbacksArg,
+    ) -> Box<dyn ClientBuilder> {
         let tls_ctx = self.tls_ctx.with_key_logger(keylog);
-        Self { tls_ctx, ..self }
+        Box::new(Self { tls_ctx, ..*self })
     }
 
-    pub(crate) fn build(self) -> ClientFactory<L> {
-        ClientFactory {
+    fn build(self: Box<Self>) -> Box<dyn ClientTransportFactory> {
+        Box::new(ClientFactory::<L> {
             tls_ctx: self.tls_ctx.build(),
             connection_type: self.connection_type,
-        }
+        })
     }
 }
 
@@ -122,8 +131,10 @@ impl<L: Library> ServerFactory<L> {
             connection_type,
         })
     }
+}
 
-    pub(crate) fn accept(&self, args: TransportArgs) -> Result<Box<dyn Transport>, TransportError> {
+impl<L: Library> ServerTransportFactory for ServerFactory<L> {
+    fn accept(&self, args: TransportArgs) -> Result<Box<dyn Transport>, TransportError> {
         let connection_type = self.connection_type;
         let options = SessionOptions {
             dtls_mtu: connection_type

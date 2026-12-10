@@ -191,7 +191,7 @@ pub(crate) mod tests {
     use lightway_core::{
         AuthMethod, ConnectionType, IOCallbackResult, InsideIOSendCallback, InsideIpConfig,
         OutsideIOSendCallbackArg, Secret, ServerAuth, ServerAuthResult, ServerContextBuilder,
-        TlsServerFactory,
+        TlsLibrary, TlsServerFactory,
     };
     use std::collections::HashMap;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -251,6 +251,7 @@ pub(crate) mod tests {
             "/../tests/certs/server.key"
         ));
         TlsServerFactory::new(
+            TlsLibrary::default(),
             ConnectionType::Datagram,
             Secret::PemFile(cert),
             Secret::PemFile(key),

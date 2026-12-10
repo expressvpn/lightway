@@ -1,5 +1,5 @@
 //! TLS over a stream, or DTLS over datagrams, through the
-//! backend selected at build time.
+//! [`TlsLibrary`] that a factory selects.
 
 #[cfg(boringssl)]
 mod boringssl_lib;
@@ -12,12 +12,8 @@ mod wolfssl_lib;
 use super::{
     ClientTransportArgs, ClientTransportFactory, Transport, TransportArgs, TransportError,
 };
-use crate::{BuilderPredicates, Cipher, ConnectionType, RootCertificate, Secret};
-
-#[cfg(wolfssl)]
-type Selected = wolfssl_lib::Wolfssl;
-#[cfg(boringssl)]
-type Selected = boringssl_lib::Boringssl;
+use crate::{BuilderPredicates, Cipher, ConnectionType, RootCertificate, Secret, TlsLibrary};
+use library::Library;
 
 /// An error while building a TLS factory.
 #[derive(Debug, thiserror::Error)]
@@ -32,15 +28,30 @@ pub enum TlsFactoryError {
 }
 
 /// Builds [`TlsClientFactory`].
-pub struct TlsClientFactoryBuilder(generic::ClientFactoryBuilder<Selected>);
+pub struct TlsClientFactoryBuilder(Box<dyn ClientBuilder>);
+
+/// The client factory builder of one library.
+trait ClientBuilder {
+    fn with_cipher(
+        self: Box<Self>,
+        cipher: Cipher,
+    ) -> Result<Box<dyn ClientBuilder>, TlsFactoryError>;
+    fn enable_pq_crypto(self: Box<Self>) -> Result<Box<dyn ClientBuilder>, TlsFactoryError>;
+    #[cfg(feature = "debug")]
+    fn with_key_logger(
+        self: Box<Self>,
+        keylog: crate::tls::Tls13SecretCallbacksArg,
+    ) -> Box<dyn ClientBuilder>;
+    fn build(self: Box<Self>) -> Box<dyn ClientTransportFactory>;
+}
 
 impl TlsClientFactoryBuilder {
     /// Sets the cipher which should be used for Lightway connection.
     /// See [`Cipher`].
     ///
-    /// BoringSSL does not support restricting the cipher suites for TLS 1.3
-    /// or DTLS 1.3, so with the `boringssl` backend this does nothing and
-    /// BoringSSL picks the cipher based on AES hardware support.
+    /// BoringSSL cannot restrict the cipher suites of TLS 1.3 or DTLS 1.3.
+    /// On BoringSSL this does nothing, and BoringSSL picks the cipher from
+    /// the AES hardware support.
     pub fn with_cipher(self, cipher: Cipher) -> Result<Self, TlsFactoryError> {
         Ok(Self(self.0.with_cipher(cipher)?))
     }
@@ -57,8 +68,8 @@ impl TlsClientFactoryBuilder {
     /// Register a TLS key logger.
     ///
     /// BoringSSL exposes keylog only at the SSL_CTX level, so the callback is
-    /// set on the context here. wolfSSL logs per session, so the callback is
-    /// stored and applied to each session the factory creates.
+    /// set on the context. wolfSSL logs per session, so the callback is
+    /// applied to each session the factory creates.
     #[cfg(feature = "debug")]
     pub fn with_key_logger(self, keylog: crate::tls::Tls13SecretCallbacksArg) -> Self {
         Self(self.0.with_key_logger(keylog))
@@ -75,18 +86,31 @@ impl BuilderPredicates for TlsClientFactoryBuilder {
 }
 
 /// Builds a TLS or DTLS transport for each client connection.
-pub struct TlsClientFactory(generic::ClientFactory<Selected>);
+pub struct TlsClientFactory(Box<dyn ClientTransportFactory>);
 
 impl TlsClientFactory {
-    /// Start building a factory that verifies the server against `root_ca`.
+    /// Start building a factory on `library` that verifies the server
+    /// against `root_ca`.
     pub fn builder(
+        library: TlsLibrary,
         connection_type: ConnectionType,
         root_ca: RootCertificate,
     ) -> Result<TlsClientFactoryBuilder, TlsFactoryError> {
-        Ok(TlsClientFactoryBuilder(generic::ClientFactoryBuilder::new(
-            connection_type,
-            root_ca,
-        )?))
+        fn new<L: Library>(
+            connection_type: ConnectionType,
+            root_ca: RootCertificate,
+        ) -> Result<Box<dyn ClientBuilder>, TlsFactoryError> {
+            Ok(Box::new(generic::ClientFactoryBuilder::<L>::new(
+                connection_type,
+                root_ca,
+            )?))
+        }
+        Ok(TlsClientFactoryBuilder(match library {
+            #[cfg(wolfssl)]
+            TlsLibrary::Wolfssl => new::<wolfssl_lib::Wolfssl>(connection_type, root_ca)?,
+            #[cfg(boringssl)]
+            TlsLibrary::Boringssl => new::<boringssl_lib::Boringssl>(connection_type, root_ca)?,
+        }))
     }
 }
 
@@ -101,23 +125,46 @@ impl ClientTransportFactory for TlsClientFactory {
 }
 
 /// Builds a TLS or DTLS transport for each accepted server connection.
-pub struct TlsServerFactory(generic::ServerFactory<Selected>);
+pub struct TlsServerFactory(Box<dyn ServerTransportFactory>);
+
+/// The server factory of one library.
+trait ServerTransportFactory: Send + Sync {
+    fn accept(&self, args: TransportArgs) -> Result<Box<dyn Transport>, TransportError>;
+}
 
 impl TlsServerFactory {
-    /// Build a factory that presents `server_cert`. `pqc` adds the
-    /// post-quantum key exchange groups.
+    /// Build a factory on `library` that presents `server_cert`. `pqc`
+    /// adds the post-quantum key exchange groups.
     pub fn new(
+        library: TlsLibrary,
         connection_type: ConnectionType,
         server_cert: Secret,
         server_key: Secret,
         pqc: bool,
     ) -> Result<Self, TlsFactoryError> {
-        Ok(Self(generic::ServerFactory::new(
-            connection_type,
-            server_cert,
-            server_key,
-            pqc,
-        )?))
+        fn new<L: Library>(
+            connection_type: ConnectionType,
+            server_cert: Secret,
+            server_key: Secret,
+            pqc: bool,
+        ) -> Result<Box<dyn ServerTransportFactory>, TlsFactoryError> {
+            Ok(Box::new(generic::ServerFactory::<L>::new(
+                connection_type,
+                server_cert,
+                server_key,
+                pqc,
+            )?))
+        }
+        Ok(Self(match library {
+            #[cfg(wolfssl)]
+            TlsLibrary::Wolfssl => {
+                new::<wolfssl_lib::Wolfssl>(connection_type, server_cert, server_key, pqc)?
+            }
+            #[cfg(boringssl)]
+            TlsLibrary::Boringssl => {
+                new::<boringssl_lib::Boringssl>(connection_type, server_cert, server_key, pqc)?
+            }
+        }))
     }
 
     /// Build a transport for one accepted peer.

@@ -12,8 +12,8 @@ use tokio::net::UnixStream;
 pub mod common;
 use crate::common::certgen::{Defect, Link, TestPki};
 use crate::common::connection::{
-    PQCrypto, TestAuth, TestClientConfig, TestServerConfig, TestSock, TestStreamSock, client,
-    server,
+    Libraries, PQCrypto, TestAuth, TestClientConfig, TestServerConfig, TestSock, TestStreamSock,
+    client, server,
 };
 use crate::common::get_test_timeout;
 use rcgen::RsaKeySize;
@@ -32,6 +32,7 @@ async fn handshake(pki: &'static TestPki) -> Result<(), String> {
             server(
                 server_sock,
                 TestServerConfig {
+                    libraries: Libraries::default(),
                     auth,
                     pqc,
                     expresslane: None,
@@ -45,6 +46,7 @@ async fn handshake(pki: &'static TestPki) -> Result<(), String> {
             client(
                 client_sock,
                 TestClientConfig {
+                    libraries: Libraries::default(),
                     cipher: None,
                     pqc,
                     server_dn: None,
