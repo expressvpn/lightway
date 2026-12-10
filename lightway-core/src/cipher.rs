@@ -137,15 +137,43 @@ mod tests {
         sent: Vec<u8>,
     }
 
-    impl crate::tls::IOCallbacks for CaptureIO {
-        fn recv(&mut self, _buf: &mut [u8]) -> crate::tls::IOCallbackResult<usize> {
-            crate::tls::IOCallbackResult::WouldBlock
+    #[cfg(wolfssl)]
+    impl wolfssl::IOCallbacks for CaptureIO {
+        fn recv(&mut self, _buf: &mut [u8]) -> wolfssl::IOCallbackResult<usize> {
+            wolfssl::IOCallbackResult::WouldBlock
         }
 
-        fn send(&mut self, buf: &[u8]) -> crate::tls::IOCallbackResult<usize> {
+        fn send(&mut self, buf: &[u8]) -> wolfssl::IOCallbackResult<usize> {
             self.sent.extend_from_slice(buf);
-            crate::tls::IOCallbackResult::Ok(buf.len())
+            wolfssl::IOCallbackResult::Ok(buf.len())
         }
+    }
+
+    #[cfg(boringssl)]
+    impl boringssl::IOCallbacks for CaptureIO {
+        fn recv(&mut self, _buf: &mut [u8]) -> boringssl::IOCallbackResult<usize> {
+            boringssl::IOCallbackResult::WouldBlock
+        }
+
+        fn send(&mut self, buf: &[u8]) -> boringssl::IOCallbackResult<usize> {
+            self.sent.extend_from_slice(buf);
+            boringssl::IOCallbackResult::Ok(buf.len())
+        }
+    }
+
+    /// The first record that a default TLS 1.3 client context of `$lib`
+    /// sends: its ClientHello.
+    macro_rules! client_hello {
+        ($lib:ident) => {{
+            let ctx = $lib::ContextBuilder::new($lib::Method::TlsClientV1_3)
+                .unwrap()
+                .build();
+            let mut session = ctx
+                .new_session($lib::SessionConfig::new(CaptureIO { sent: Vec::new() }))
+                .unwrap();
+            let _ = session.try_negotiate();
+            session.io_cb().sent.clone()
+        }};
     }
 
     /// Parse the `cipher_suites` list (Vec of IANA suite IDs) out of a raw
@@ -185,26 +213,15 @@ mod tests {
         )
     }
 
+    // The following bytes are from
+    // https://www.ssl.org/cipher-suite-mapping
+
+    // The order MATTERS in the following vecs, the order is the cipher preferences
+    #[cfg(wolfssl)]
     #[test]
-    fn ensure_cipher_list() {
-        let ctx = crate::tls::ContextBuilder::new(crate::tls::Method::TlsClientV1_3)
-            .unwrap()
-            .build();
-        let mut session = ctx
-            .new_session(crate::tls::SessionConfig::new(CaptureIO {
-                sent: Vec::new(),
-            }))
-            .unwrap();
-        let _ = session.try_negotiate();
-        let wire = &session.io_cb().sent;
-        let suites = parse_client_hello_cipher_suites(wire)
+    fn ensure_cipher_list_wolfssl() {
+        let suites = parse_client_hello_cipher_suites(&client_hello!(wolfssl))
             .expect("captured bytes were not a well-formed ClientHello");
-
-        // The following bytes are from
-        // https://www.ssl.org/cipher-suite-mapping
-
-        // The order MATTERS in the following vec, the order is the cipher preferences
-        #[cfg(wolfssl)]
         assert_eq!(
             suites,
             vec![
@@ -229,9 +246,14 @@ mod tests {
                 0xCC13  // TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_OLD
             ]
         );
+    }
 
-        // Note: BoringSSL backend expose no APIs for restricting cipher list in TLS1.3.
-        #[cfg(boringssl)]
+    // Note: BoringSSL backend expose no APIs for restricting cipher list in TLS1.3.
+    #[cfg(boringssl)]
+    #[test]
+    fn ensure_cipher_list_boringssl() {
+        let suites = parse_client_hello_cipher_suites(&client_hello!(boringssl))
+            .expect("captured bytes were not a well-formed ClientHello");
         assert_eq!(
             suites,
             vec![
@@ -291,28 +313,17 @@ mod tests {
         parse_u16_list(parse_client_hello_extension(wire, 0x000d)?)
     }
 
+    // Classical list can be found here:
+    // https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml
+
+    // PQ List can be found here:
+    // https://github.com/open-quantum-safe/oqs-provider/blob/main/ALGORITHMS.md
+
+    #[cfg(boringssl)]
     #[test]
-    fn ensure_supported_group_list() {
-        let ctx = crate::tls::ContextBuilder::new(crate::tls::Method::TlsClientV1_3)
-            .unwrap()
-            .build();
-        let mut session = ctx
-            .new_session(crate::tls::SessionConfig::new(CaptureIO {
-                sent: Vec::new(),
-            }))
-            .unwrap();
-        let _ = session.try_negotiate();
-        let wire = &session.io_cb().sent;
-        let groups = parse_client_hello_supported_groups(wire)
+    fn ensure_supported_group_list_boringssl() {
+        let groups = parse_client_hello_supported_groups(&client_hello!(boringssl))
             .expect("captured bytes were not a well-formed ClientHello");
-
-        // Classical list can be found here:
-        // https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml
-
-        // PQ List can be found here:
-        // https://github.com/open-quantum-safe/oqs-provider/blob/main/ALGORITHMS.md
-
-        #[cfg(boringssl)]
         assert_eq!(
             groups,
             vec![
@@ -323,8 +334,13 @@ mod tests {
                 0x0018, // secp384r1
             ]
         );
+    }
 
-        #[cfg(wolfssl)]
+    #[cfg(wolfssl)]
+    #[test]
+    fn ensure_supported_group_list_wolfssl() {
+        let groups = parse_client_hello_supported_groups(&client_hello!(wolfssl))
+            .expect("captured bytes were not a well-formed ClientHello");
         assert_eq!(
             groups,
             vec![
@@ -356,26 +372,15 @@ mod tests {
         );
     }
 
-    /// Pin the client's `signature_algorithms`, which size the ClientHello.
+    // Pin the client's `signature_algorithms`, which size the ClientHello.
+    // IANA TLS SignatureScheme registry:
+    // https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-signaturescheme
+
+    #[cfg(boringssl)]
     #[test]
-    fn ensure_signature_algorithm_list() {
-        let ctx = crate::tls::ContextBuilder::new(crate::tls::Method::TlsClientV1_3)
-            .unwrap()
-            .build();
-        let mut session = ctx
-            .new_session(crate::tls::SessionConfig::new(CaptureIO {
-                sent: Vec::new(),
-            }))
-            .unwrap();
-        let _ = session.try_negotiate();
-        let wire = &session.io_cb().sent;
-        let sigalgs = parse_client_hello_signature_algorithms(wire)
+    fn ensure_signature_algorithm_list_boringssl() {
+        let sigalgs = parse_client_hello_signature_algorithms(&client_hello!(boringssl))
             .expect("captured bytes were not a well-formed ClientHello");
-
-        // IANA TLS SignatureScheme registry:
-        // https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-signaturescheme
-
-        #[cfg(boringssl)]
         assert_eq!(
             sigalgs,
             vec![
@@ -390,30 +395,33 @@ mod tests {
                 0x0201, // rsa_pkcs1_sha1
             ]
         );
+    }
 
-        #[cfg(wolfssl)]
-        {
-            let mut expected = vec![
-                0x0603, // ecdsa_secp521r1_sha512
-                0x0503, // ecdsa_secp384r1_sha384
-                0x0403, // ecdsa_secp256r1_sha256
-                0x0806, // rsa_pss_rsae_sha512
-                0x080b, // rsa_pss_pss_sha512
-                0x0805, // rsa_pss_rsae_sha384
-                0x080a, // rsa_pss_pss_sha384
-                0x0804, // rsa_pss_rsae_sha256
-                0x0809, // rsa_pss_pss_sha256
-                0x0601, // rsa_pkcs1_sha512
-                0x0501, // rsa_pkcs1_sha384
-                0x0401, // rsa_pkcs1_sha256
-            ];
+    #[cfg(wolfssl)]
+    #[test]
+    fn ensure_signature_algorithm_list_wolfssl() {
+        let sigalgs = parse_client_hello_signature_algorithms(&client_hello!(wolfssl))
+            .expect("captured bytes were not a well-formed ClientHello");
+        let mut expected = vec![
+            0x0603, // ecdsa_secp521r1_sha512
+            0x0503, // ecdsa_secp384r1_sha384
+            0x0403, // ecdsa_secp256r1_sha256
+            0x0806, // rsa_pss_rsae_sha512
+            0x080b, // rsa_pss_pss_sha512
+            0x0805, // rsa_pss_rsae_sha384
+            0x080a, // rsa_pss_pss_sha384
+            0x0804, // rsa_pss_rsae_sha256
+            0x0809, // rsa_pss_pss_sha256
+            0x0601, // rsa_pkcs1_sha512
+            0x0501, // rsa_pkcs1_sha384
+            0x0401, // rsa_pkcs1_sha256
+        ];
 
-            // wolfSSL's configure enables SHA-224 by default only on x86_64
-            // and aarch64
-            if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
-                expected.push(0x0301); // rsa_pkcs1_sha224
-            }
-            assert_eq!(sigalgs, expected);
+        // wolfSSL's configure enables SHA-224 by default only on x86_64
+        // and aarch64
+        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            expected.push(0x0301); // rsa_pkcs1_sha224
         }
+        assert_eq!(sigalgs, expected);
     }
 }
