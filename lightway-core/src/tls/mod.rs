@@ -32,6 +32,19 @@ impl TlsLibrary {
             TlsLibrary::Boringssl => KeyShare::X25519MLKEM768,
         }
     }
+
+    /// Whether a client can offer `key_share` with this library.
+    pub fn supports_key_share(self, key_share: KeyShare) -> bool {
+        match self {
+            #[cfg(wolfssl)]
+            TlsLibrary::Wolfssl => matches!(
+                key_share,
+                KeyShare::P521MLKEM1024 | KeyShare::X25519MLKEM768
+            ),
+            #[cfg(boringssl)]
+            TlsLibrary::Boringssl => matches!(key_share, KeyShare::X25519MLKEM768),
+        }
+    }
 }
 
 /// Get version string for the TLS libraries that the build includes.
