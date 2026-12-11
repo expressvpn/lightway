@@ -11,14 +11,3 @@ pub enum KeyShare {
     #[cfg_attr(boringssl, default)]
     X25519MLKEM768,
 }
-
-impl KeyShare {
-    /// Get the corresponding curve group
-    pub fn as_curve_group(&self) -> crate::tls::CurveGroup {
-        match self {
-            #[cfg(wolfssl)]
-            KeyShare::P521MLKEM1024 => crate::tls::CurveGroup::P521MLKEM1024,
-            KeyShare::X25519MLKEM768 => crate::tls::CurveGroup::X25519MLKEM768,
-        }
-    }
-}
