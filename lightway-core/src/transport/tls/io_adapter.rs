@@ -2,9 +2,6 @@ use bytes::{Buf, BytesMut};
 use std::collections::VecDeque;
 use std::fmt;
 
-use crate::tls::IOCallbackResult;
-use crate::tls::IOCallbacks;
-
 /// Adapt requirements of [`crate::Connection`] to those of the TLS/DTLS I/O API.
 ///
 /// The session never sends on the outside IO. It writes records into
@@ -62,20 +59,6 @@ impl TlsIOAdapter {
             self.records.extend_from_slice(buf);
             self.record_lens.push_back(buf.len());
         }
-    }
-}
-
-impl IOCallbacks for TlsIOAdapter {
-    fn recv(&mut self, buf: &mut [u8]) -> IOCallbackResult<usize> {
-        match self.take_received(buf) {
-            Some(n) => IOCallbackResult::Ok(n),
-            None => IOCallbackResult::WouldBlock,
-        }
-    }
-
-    fn send(&mut self, buf: &[u8]) -> IOCallbackResult<usize> {
-        self.push_record(buf);
-        IOCallbackResult::Ok(buf.len())
     }
 }
 

@@ -39,7 +39,7 @@ pub trait OutsideIOSendCallback {
     /// block [`std::io::ErrorKind::WouldBlock`] then return
     /// [`IOCallbackResult::WouldBlock`].
     ///
-    /// This is the same method as [`crate::tls::IOCallbacks::send`].
+    /// This is the same method as `IOCallbacks::send` of the TLS library.
     fn send(&self, buf: &[u8]) -> IOCallbackResult<usize>;
 
     /// Get the peer's [`SocketAddr`]
