@@ -3,14 +3,8 @@ ARG --global debian
 
 build-container:
     ARG TOKIO_WORKER_THREADS
-    ARG BACKEND
-    ARG EXTRA_FEATURES
     FROM ../base+container --debian=$debian
-    IF [ -n "$BACKEND" ]
-        COPY (../..+build-backend/lightway-server --BACKEND=$BACKEND --EXTRA_FEATURES=$EXTRA_FEATURES) .
-    ELSE
-        COPY (../..+build/lightway-server --debian=$debian) .
-    END
+    COPY (../..+build/lightway-server --debian=$debian) .
     COPY --dir --chmod 0660 ../certs+server/* tests/certs/
     COPY --dir --chmod 0660 lwpasswd tests/server/lwpasswd
     COPY --dir docker-entrypoint.sh server_config.yaml token.pub .
