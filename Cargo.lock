@@ -2052,6 +2052,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "wolfssl",
+ "wolfssl-sys",
 ]
 
 [[package]]

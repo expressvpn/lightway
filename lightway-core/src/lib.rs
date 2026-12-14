@@ -31,6 +31,8 @@ pub use tls::{IOCallbackResult, ProtocolVersion, RootCertificate, Secret};
 // Reexport our own types
 pub use builder_predicates::BuilderPredicates;
 pub use cipher::{Cipher, cpu::aes_gcm_accelerated};
+#[cfg(all(wolfssl, target_arch = "aarch64"))]
+pub use cipher::{WolfsslHwCrypto, wolfssl_hw_crypto};
 pub use connection::{
     ClientConnectionBuilder, Connection, ConnectionActivity, ConnectionBuilderError,
     ConnectionError, ConnectionResult, Event, EventCallback, EventCallbackArg, ExpresslaneState,

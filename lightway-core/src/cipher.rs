@@ -23,6 +23,8 @@ impl Cipher {
     ///
     /// The hardware check runs once per process and the result is cached.
     pub fn resolve(self) -> Cipher {
+        log_wolfssl_hw_crypto();
+
         static AUTOMATIC: LazyLock<Cipher> = LazyLock::new(|| {
             let aes_gcm_accelerated = cpu::aes_gcm_accelerated();
             let cipher = if aes_gcm_accelerated {
@@ -94,6 +96,114 @@ fn has_aes_gcm_acceleration() -> bool {
         // 32-bit Arm uses ChaCha20: wolfSSL's AES-GCM is not hardware
         // accelerated on 32-bit Arm builds yet.
         _ => false,
+    }
+}
+
+/// Which ARMv8 crypto instructions wolfSSL's own run-time check decided to
+/// use, read back from a keyed `Aes` context.
+///
+/// `--enable-armasm` (`-p:WolfSSLAarch64Asm=true` under MSVC) compiles in both
+/// the crypto-extension assembly and a fallback; wolfSSL picks between them
+/// per `Aes` object in `Check_CPU_support_HwCrypto()` at key setup.
+/// [`has_aes_gcm_acceleration`] asks the CPU the same question from Rust, but
+/// it cannot see what wolfSSL concluded - which is the thing worth confirming
+/// on Windows arm64, where the MSVC build reaches the AArch64 code path only
+/// because `settings.h` maps `_M_ARM64` onto `__aarch64__`.
+#[cfg(all(wolfssl, target_arch = "aarch64"))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct WolfsslHwCrypto {
+    /// `aes->use_aes_hw_crypto`: AES rounds run on `aese`/`aesmc`.
+    pub aes: bool,
+    /// `aes->use_pmull_hw_crypto`: GHASH runs on `pmull`.
+    pub pmull: bool,
+    /// `aes->use_sha3_hw_crypto`: the CPU reports FEAT_SHA3.
+    pub sha3: bool,
+}
+
+#[cfg(all(wolfssl, target_arch = "aarch64"))]
+impl std::fmt::Display for WolfsslHwCrypto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "use_aes_hw_crypto={} use_pmull_hw_crypto={} use_sha3_hw_crypto={}",
+            self.aes, self.pmull, self.sha3
+        )
+    }
+}
+
+/// Read back the flags `Check_CPU_support_HwCrypto()` set, by keying a
+/// throwaway AES-GCM context. `None` means wolfSSL refused the context, which
+/// is itself worth seeing in the log.
+#[cfg(all(wolfssl, target_arch = "aarch64"))]
+#[allow(unsafe_code)]
+pub fn wolfssl_hw_crypto() -> Option<WolfsslHwCrypto> {
+    use std::mem::MaybeUninit;
+
+    let mut aes = Box::new(MaybeUninit::<wolfssl_sys::Aes>::uninit());
+
+    // SAFETY: `wc_AesInit` initialises the `Aes` its first argument points at,
+    // so uninitialised storage is what it expects. A null heap pointer means
+    // "default allocator" and `INVALID_DEVID` "no crypto device" - the same
+    // arguments wolfssl-rs itself passes in `Aes256Gcm::new`.
+    let rc = unsafe {
+        wolfssl_sys::wc_AesInit(
+            aes.as_mut_ptr(),
+            std::ptr::null_mut(),
+            wolfssl_sys::INVALID_DEVID,
+        )
+    };
+    if rc != 0 {
+        tracing::warn!(rc, "wc_AesInit failed, wolfSSL CPU detection unreadable");
+        return None;
+    }
+
+    // SAFETY: `wc_AesInit` returned 0, so the context is initialised.
+    let mut aes = unsafe { aes.assume_init() };
+
+    // Key setup is what runs the CPU check. Nothing is encrypted with this
+    // key, so its value does not matter.
+    let key = [0u8; 32];
+    // SAFETY: `aes` is an initialised context, and `key` is a 32 byte buffer
+    // whose length is passed alongside the pointer.
+    let rc = unsafe {
+        wolfssl_sys::wc_AesGcmSetKey(aes.as_mut(), key.as_ptr(), key.len() as wolfssl_sys::word32)
+    };
+
+    let flags = if rc == 0 {
+        Some(WolfsslHwCrypto {
+            aes: aes.use_aes_hw_crypto != 0,
+            pmull: aes.use_pmull_hw_crypto != 0,
+            sha3: aes.use_sha3_hw_crypto != 0,
+        })
+    } else {
+        tracing::warn!(
+            rc,
+            "wc_AesGcmSetKey failed, wolfSSL CPU detection unreadable"
+        );
+        None
+    };
+
+    // SAFETY: `aes` was initialised by `wc_AesInit` and is not used afterwards.
+    unsafe { wolfssl_sys::wc_AesFree(aes.as_mut()) };
+
+    flags
+}
+
+/// Log wolfSSL's ARMv8 crypto dispatch once per process. Does nothing where
+/// there is no such dispatch to report.
+fn log_wolfssl_hw_crypto() {
+    #[cfg(all(wolfssl, target_arch = "aarch64"))]
+    {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| match wolfssl_hw_crypto() {
+            Some(hw) => tracing::info!(
+                use_aes_hw_crypto = hw.aes,
+                use_pmull_hw_crypto = hw.pmull,
+                use_sha3_hw_crypto = hw.sha3,
+                "wolfSSL ARMv8 crypto dispatch"
+            ),
+            None => tracing::warn!("wolfSSL ARMv8 crypto dispatch unknown"),
+        });
     }
 }
 

@@ -60,6 +60,17 @@ async fn main() -> Result<()> {
         };
     }
 
+    // Reported before the config is read: the ARMv8 crypto dispatch depends on
+    // the binary and the CPU, not on any setting, and this way it is on record
+    // even when the config turns out to be unusable. It goes straight to
+    // stderr because the tracing subscriber is not up yet - its level comes
+    // from the config we are about to load.
+    #[cfg(all(feature = "wolfssl", target_arch = "aarch64"))]
+    match lightway_core::wolfssl_hw_crypto() {
+        Some(hw) => eprintln!("wolfSSL ARMv8 crypto dispatch: {hw}"),
+        None => eprintln!("wolfSSL ARMv8 crypto dispatch: unknown"),
+    }
+
     let (mut config, startup_logs) = Config::load(None).await?;
 
     validate_configuration_file_path(&config.config_file, Validate::OwnerOnly).with_context(

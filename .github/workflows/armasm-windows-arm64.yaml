@@ -73,6 +73,26 @@ jobs:
           echo "ARMv8 assembly objects linked in:"
           echo "$objs"
 
+      # The shipped artifact, run on the arm64 runner. The dispatch line is
+      # printed before the config is read, so pointing it at a config that
+      # does not exist makes the client exit right after it - the run cannot
+      # hang waiting on a connection.
+      - name: Print wolfSSL CPU dispatch from the built client
+        shell: bash
+        run: |
+          set +e
+          target/aarch64-pc-windows-msvc/release/lightway-client.exe \
+            --config-file does-not-exist.yaml > client.log 2>&1
+          set -e
+          cat client.log
+          grep -q 'wolfSSL ARMv8 crypto dispatch' client.log
+
+      # The runner is itself arm64, so this runs wolfSSL's dispatch instead of
+      # only building it: the test prints use_aes_hw_crypto /
+      # use_pmull_hw_crypto and fails if they disagree with the CPU.
+      - name: Confirm wolfSSL runtime CPU detection
+        run: cargo test --locked --release -p lightway-client --target aarch64-pc-windows-msvc --test wolfssl_hw_crypto -- --nocapture
+
       - name: Upload lightway-client artifact
         uses: actions/upload-artifact@v7.0.1
         with:
