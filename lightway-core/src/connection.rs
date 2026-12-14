@@ -494,7 +494,7 @@ enum ConnectionMode<AppState> {
 /// Tracks when [`Connection`] was last active
 #[derive(Copy, Clone)]
 pub struct ConnectionActivity {
-    /// Last time any traffic was received from client.
+    /// Last time traffic was received from the peer. A packet counts only once it decrypts.
     pub last_outside_data_received: Instant,
 
     /// When the last `wire::Frame::Data` from peer (going to inside
@@ -1810,8 +1810,6 @@ impl<AppState: Send> Connection<AppState> {
         buf: &mut BytesMut,
         hdr: Option<Header>,
     ) -> ConnectionResult<usize> {
-        self.activity.last_outside_data_received = Instant::now();
-
         if let Some(hdr) = hdr
             && hdr.expresslane_data
         {
@@ -1821,6 +1819,7 @@ impl<AppState: Send> Connection<AppState> {
                 .try_from_wire(buf, *hdr.session.as_bytes())
                 .map_err(expresslane_decrypt_error)?;
 
+            self.activity.last_outside_data_received = Instant::now();
             self.update_session_id(Some(hdr.session));
             self.handle_outside_data_bytes(data, is_encoded)?;
             return Ok(1);
@@ -1887,6 +1886,7 @@ impl<AppState: Send> Connection<AppState> {
                     // handling the frames, so any reply to them carries it.
                     // The header itself is not authenticated.
                     if read > 0 {
+                        self.activity.last_outside_data_received = Instant::now();
                         self.update_session_id(session.take());
                     }
                     continue;

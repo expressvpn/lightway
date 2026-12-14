@@ -361,8 +361,10 @@ pub async fn server<S: TestSock>(sock: Arc<S>, config: TestServerConfig<'_>) {
                 let pkt = OutsidePacket::Wire(&mut buf);
                 let r = conn.outside_data_received(pkt);
 
-                assert_ge!(conn.activity().last_outside_data_received, now,
-                           "ConnectionActivity.last_outside_data_received should be updated");
+                if matches!(r, Ok(n) if n > 0) {
+                    assert_ge!(conn.activity().last_outside_data_received, now,
+                               "ConnectionActivity.last_outside_data_received should be updated");
+                }
                 if inside_rx.len() > backlog {
                     assert_ge!(conn.activity().last_data_traffic_from_peer, now,
                                "ConnectionActivity.last_data_traffic_from_peer should be updated");

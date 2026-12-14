@@ -1672,6 +1672,138 @@ async fn client_ignores_session_id_of_replayed_or_corrupted_packets() {
     .expect("test never reached the replayed and corrupted packets");
 }
 
+#[tokio::test]
+async fn a_rejected_transport_packet_is_not_outside_activity() {
+    let (client_sock, server_sock) = UnixDatagram::pair().expect("UnixDatagram");
+    let server_sock = Arc::new(TestDatagramSock(server_sock));
+    let client_sock = Arc::new(TestDatagramSock(client_sock));
+
+    let (conn_tx, conn_rx) = oneshot::channel();
+
+    let auth = Arc::new(TestAuth::default());
+    let pki = TestPki::get_valid(2, RsaKeySize::_2048);
+    let (cert, key) = pki.server_secrets();
+    let server_task = server(
+        server_sock,
+        TestServerConfig {
+            auth,
+            pqc: PQCrypto {
+                server_pqc: false,
+                keyshare: None,
+            },
+            expresslane: None,
+            conn_out: Some(conn_tx),
+            metrics: None,
+            expresslane_cb: None,
+            cert,
+            key,
+        },
+    );
+
+    let client_task = async move {
+        let server_conn = conn_rx.await.expect("server conn handle");
+
+        let ca_cert = pki.root_ca();
+        let (tun, _inside_rx) = ChannelTun::new();
+        let (ticker, ticker_task) = ConnectionTicker::new();
+        let state = ConnectionState { ticker };
+
+        let conn = ClientContextBuilder::new(
+            Arc::new(
+                TlsClientFactory::builder(client_sock.connection_type(), ca_cert)
+                    .unwrap()
+                    .build(),
+            ),
+            Some(Arc::new(tun)),
+            Arc::new(Client),
+            connection_ticker_cb,
+        )
+        .build()
+        .start_connect(client_sock.clone().into_io_send_callback(), MAX_OUTSIDE_MTU)
+        .unwrap()
+        .with_auth_token("LET ME IN")
+        .connect(state)
+        .unwrap();
+        let conn = Arc::new(Mutex::new(conn));
+
+        let mut join_set = JoinSet::new();
+        ticker_task.spawn_in(Arc::downgrade(&conn), &mut join_set);
+
+        let mut pinged = false;
+        let mut ticks = tokio::time::interval(std::time::Duration::from_millis(50));
+
+        loop {
+            tokio::select! {
+                is_readable = client_sock.readable() => {
+                    is_readable.expect("client socket readable");
+
+                    let mut buf = BytesMut::with_capacity(MAX_OUTSIDE_MTU);
+                    match client_sock.try_recv_buf(&mut buf) {
+                        Ok(0) => panic!("EOF"),
+                        Ok(_nr) => {}
+                        Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock) => {
+                            continue;
+                        }
+                        Err(err) => panic!("read for sock {err}"),
+                    };
+                    let raw = buf.clone();
+
+                    let mut conn = conn.lock().unwrap();
+                    if !pinged {
+                        conn.outside_data_received(OutsidePacket::Wire(&mut buf)).unwrap();
+                        continue;
+                    }
+
+                    let before = conn.activity().last_outside_data_received;
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+
+                    // Sent ahead of the original, so neither is a replay.
+                    let mut forged = raw.clone();
+                    let last = forged.len() - 1;
+                    forged[last] ^= 0xff;
+                    let mut garbage = raw.clone();
+                    garbage[Header::WIRE_SIZE..].fill(0x5a);
+                    for mut pkt in [forged, garbage] {
+                        let _ = conn.outside_data_received(OutsidePacket::Wire(&mut pkt));
+                        assert_eq!(conn.activity().last_outside_data_received, before);
+                    }
+
+                    if conn.outside_data_received(OutsidePacket::Wire(&mut buf)).unwrap() == 0 {
+                        continue; // no frames, so not the ping
+                    }
+                    let accepted = conn.activity().last_outside_data_received;
+                    assert!(accepted > before);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+
+                    let mut replayed = raw;
+                    let _ = conn.outside_data_received(OutsidePacket::Wire(&mut replayed));
+                    assert_eq!(conn.activity().last_outside_data_received, accepted);
+                    break;
+                }
+
+                _ = ticks.tick() => {
+                    if !pinged
+                        && conn.lock().unwrap().state() == State::Online
+                        && server_conn.lock().unwrap().state() == State::Online
+                    {
+                        pinged = true;
+                        server_conn.lock().unwrap().keepalive().unwrap();
+                    }
+                }
+            }
+        }
+
+        conn.lock().unwrap().disconnect().unwrap();
+    };
+
+    tokio::time::timeout(
+        std::time::Duration::from_millis(get_test_timeout()),
+        async move { tokio::join!(server_task, client_task) },
+    )
+    .await
+    .expect("test never reached the rejected packets");
+}
+
 /// PMTUD reports its progress to the application: `Event::PmtudStateChanged`
 /// fires once per state or estimate change (never for a no-op step), the
 /// getter agrees with the last event, and for every step that requests a

@@ -234,11 +234,11 @@ impl ClientTransportFactory for MockFactory {
 mod tests {
     use super::*;
     use crate::{
-        ClientContextBuilder, ClientIpConfig, CodecStatus, Connection, Delivery, Event,
-        EventCallback, InsideIOSendCallback, InsideIpConfig, LightwayFeature, MAX_OUTSIDE_MTU,
-        OutsidePacket, PacketCodecResult, PacketDecoder, PacketEncoder, ServerAuth,
-        ServerAuthHandle, ServerAuthResult, ServerContextBuilder, ServerIpPool, State, TickType,
-        Version, wire::AuthMethod,
+        ClientContextBuilder, ClientIpConfig, CodecStatus, Connection, ConnectionError, Delivery,
+        Event, EventCallback, ExpresslaneState, InsideIOSendCallback, InsideIpConfig,
+        LightwayFeature, MAX_OUTSIDE_MTU, OutsidePacket, PacketCodecResult, PacketDecoder,
+        PacketEncoder, ServerAuth, ServerAuthHandle, ServerAuthResult, ServerContextBuilder,
+        ServerIpPool, State, TickType, Version, wire::AuthMethod,
     };
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -423,6 +423,16 @@ mod tests {
         blocked_sends: usize,
         server_handshakes: Vec<PollResult<()>>,
     ) -> Pair {
+        build_pair(caps, codecs, blocked_sends, server_handshakes, false)
+    }
+
+    fn build_pair(
+        caps: TransportCaps,
+        codecs: Option<(Arc<BlackHole>, Arc<BlackHole>)>,
+        blocked_sends: usize,
+        server_handshakes: Vec<PollResult<()>>,
+        expresslane: bool,
+    ) -> Pair {
         let (client_io, server_io) = MockOutsideIo::pair();
         client_io.block_sends(blocked_sends);
         let client_tun = Arc::new(Tun::default());
@@ -443,25 +453,29 @@ mod tests {
         let client_transport = MockTransport::new(caps);
         let client_tick_interval = client_transport.tick_interval();
         let client_ticks = client_transport.ticks();
-        let client = ClientContextBuilder::new(
+        let mut client_ctx = ClientContextBuilder::new(
             Arc::new(MockFactory::new(client_transport)),
             Some(client_tun.clone()),
             Arc::new(ClientIp),
             tick,
         )
-        .build()
-        .start_connect(client_io.clone(), MAX_OUTSIDE_MTU)
-        .unwrap()
-        .with_auth_token("LET ME IN")
-        .with_event_cb(Box::new(events))
-        .with_inside_pkt_codec(client_codec)
-        .connect(())
-        .unwrap();
+        .build();
+        // Set directly: the builder asks the CPU, which is mocked here.
+        client_ctx.expresslane = expresslane;
+        let client = client_ctx
+            .start_connect(client_io.clone(), MAX_OUTSIDE_MTU)
+            .unwrap()
+            .with_auth_token("LET ME IN")
+            .with_event_cb(Box::new(events))
+            .with_inside_pkt_codec(client_codec)
+            .connect(())
+            .unwrap();
 
-        let server_ctx =
+        let mut server_ctx =
             ServerContextBuilder::new(Arc::new(Auth), Arc::new(Pool), server_tun.clone(), tick)
                 .build()
                 .unwrap();
+        server_ctx.expresslane = expresslane;
         let server = server_ctx
             .start_accept(Version::MAXIMUM, server_io.clone())
             .unwrap()
@@ -812,5 +826,66 @@ mod tests {
         p.client.keepalive().unwrap();
         p.pump();
         assert_eq!(p.server.session_id(), new);
+    }
+
+    fn expresslane_pair() -> Pair {
+        let p = build_pair(WIRE_HEADER, None, 0, Vec::new(), true).pump_to_online();
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Active);
+        assert_eq!(p.server.expresslane_state(), ExpresslaneState::Active);
+        p
+    }
+
+    impl Pair {
+        /// A new downlink frame, taken off the path before the client sees it.
+        fn downlink_expresslane_frame(&mut self) -> BytesMut {
+            let mut down = BytesMut::from(&b"\x40down"[..]);
+            self.server.inside_data_received(&mut down).unwrap();
+            let frame = self.client_io.inbox().lock().unwrap().pop_front().unwrap();
+            let hdr = crate::wire::Header::try_from_wire(&mut frame.clone()).unwrap();
+            assert!(hdr.expresslane_data);
+            frame
+        }
+
+        fn client_receives(&mut self, frame: &BytesMut) -> crate::ConnectionResult<usize> {
+            self.client
+                .outside_data_received(OutsidePacket::Wire(&mut frame.clone()))
+        }
+    }
+
+    /// `frame` with an unseen counter, so it passes the replay check and fails the AEAD.
+    fn forged(frame: &BytesMut) -> BytesMut {
+        let mut forged = frame.clone();
+        let counter = crate::wire::Header::WIRE_SIZE..crate::wire::Header::WIRE_SIZE + 8;
+        forged[counter].copy_from_slice(&(u64::MAX / 2).to_be_bytes());
+        forged
+    }
+
+    #[test_case::test_case(false; "replayed")]
+    #[test_case::test_case(true; "forged")]
+    fn a_rejected_expresslane_frame_is_not_outside_activity(forge: bool) {
+        let mut p = expresslane_pair();
+        let before = p.client.activity().last_outside_data_received;
+        std::thread::sleep(Duration::from_millis(2));
+
+        let frame = p.downlink_expresslane_frame();
+        assert_eq!(p.client_receives(&frame).unwrap(), 1);
+        let accepted = p.client.activity().last_outside_data_received;
+        assert!(accepted > before);
+        std::thread::sleep(Duration::from_millis(2));
+
+        let rejected = if forge { forged(&frame) } else { frame };
+        let err = p.client_receives(&rejected).unwrap_err();
+        use crate::wire::FromWireError::{InvalidExpressData, ReplayedExpressData};
+        assert!(match err {
+            ConnectionError::WireError(InvalidExpressData) => forge,
+            ConnectionError::WireError(ReplayedExpressData) => !forge,
+            _ => false,
+        });
+        assert!(!p.client.is_fatal(&err));
+        assert_eq!(p.client.activity().last_outside_data_received, accepted);
+
+        p.client.keepalive().unwrap();
+        p.pump();
+        assert!(p.client.activity().last_outside_data_received > accepted);
     }
 }
