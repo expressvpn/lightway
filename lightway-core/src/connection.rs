@@ -235,6 +235,10 @@ pub enum ConnectionError {
     #[error("Expresslane Error: {0}")]
     ExpresslaneError(#[from] ExpresslaneError),
 
+    /// The peer keeps sending undecryptable expresslane data while degraded
+    #[error("Expresslane receive path stalled")]
+    ExpresslaneReceiveStalled,
+
     /// Packet Codec does not exist
     #[error("Packet Codec Does Not Exist")]
     PacketCodecDoesNotExist,
@@ -269,6 +273,7 @@ impl ConnectionError {
             PacketCodecError(_) => true,
             Disconnected => true,
             PathMtuDiscoveryRequired { .. } => true,
+            ExpresslaneReceiveStalled => true,
 
             WireError(wire::FromWireError::UnknownFrameType) => false,
             WireError(wire::FromWireError::InsufficientData) => false,
@@ -817,8 +822,8 @@ impl<AppState: Send> Connection<AppState> {
     }
 
     #[cfg(test)]
-    pub(crate) fn degrade_expresslane(&mut self) {
-        self.set_expresslane_degraded();
+    pub(crate) fn age_expresslane_rx_stall(&mut self, by: Duration) {
+        self.expresslane.rx_stall.age(by);
     }
 
     #[cfg(test)]
@@ -846,6 +851,8 @@ impl<AppState: Send> Connection<AppState> {
         if rx {
             self.activity.last_data_traffic_from_peer = now;
             self.activity.last_outside_data_received = now;
+            // Frames the offload engine decrypted never come through here.
+            self.expresslane.rx_stall.decrypted();
         }
         if tx {
             self.activity.last_outside_data_received = now;
@@ -1828,12 +1835,19 @@ impl<AppState: Send> Connection<AppState> {
             if self.expresslane.recv_offloaded {
                 return Ok(0);
             }
-            let (data, is_encoded) = self
+            let (data, is_encoded) = match self
                 .expresslane
                 .data
                 .try_from_wire(buf, *hdr.session.as_bytes())
-                .map_err(expresslane_decrypt_error)?;
+            {
+                Ok(frame) => frame,
+                Err(err) => {
+                    self.expresslane_frame_rejected(&err)?;
+                    return Err(expresslane_decrypt_error(err).into());
+                }
+            };
 
+            self.expresslane.rx_stall.decrypted();
             self.activity.last_outside_data_received = Instant::now();
             self.update_session_id(Some(hdr.session));
             self.expresslane_data_while_degraded();
@@ -1998,6 +2012,38 @@ impl<AppState: Send> Connection<AppState> {
 
         self.drive_pmtud(|pmtud, state| pmtud.pong_received(&pong, state))?;
 
+        Ok(())
+    }
+
+    /// Count an expresslane frame that did not decrypt. A stall degrades
+    /// expresslane; once degraded, it fails the connection.
+    fn expresslane_frame_rejected(&mut self, err: &ExpresslaneError) -> ConnectionResult<()> {
+        // Client only: a server finds the connection by session id from any
+        // address, so anyone who saw the id could cause this.
+        if !matches!(self.mode, ConnectionMode::Client { .. }) {
+            return Ok(());
+        }
+        if !matches!(
+            err,
+            ExpresslaneError::Replayed | ExpresslaneError::AuthFailed
+        ) {
+            return Ok(());
+        }
+        // The replay check needs no key, but without a peer key nothing can stall.
+        if self.expresslane.data.peer_key().is_invalid() {
+            return Ok(());
+        }
+        if !self.expresslane.rx_stall.rejected(Instant::now()) {
+            return Ok(());
+        }
+
+        if matches!(self.expresslane.state, ExpresslaneState::Degraded) {
+            warn!("Peer keeps sending expresslane data that cannot be decrypted");
+            return Err(ConnectionError::ExpresslaneReceiveStalled);
+        }
+
+        warn!("Expresslane receive path stalled, falling back to DTLS");
+        self.set_expresslane_degraded();
         Ok(())
     }
 

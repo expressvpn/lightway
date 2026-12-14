@@ -662,11 +662,14 @@ impl Fx {
         }
     }
 
-    /// `burst` + 1 packets each way, then a retransmit.
+    /// `burst` + 1 packets each way, spread over the stall seconds, then a retransmit.
     fn round(&mut self, burst: u32, keepalive: bool) {
-        for _ in 0..=burst {
+        for sent in 0..=burst {
             self.up();
             self.down();
+            if sent % (burst / STALL_SECONDS).max(1) == 0 {
+                self.client.age_expresslane_rx_stall(SECOND);
+            }
         }
         self.retransmit();
         if keepalive {
@@ -676,12 +679,28 @@ impl Fx {
 
     fn settle(&mut self, keepalive: bool) {
         for _ in 0..ROUNDS {
-            self.round(32, keepalive);
+            self.round(STALL_FRAMES, keepalive);
         }
     }
 
+    fn downlink_frame(&mut self) -> BytesMut {
+        let packet = self.packet();
+        self.server_sends(&packet);
+        let (_, frame) = pop(&self.down).unwrap();
+        assert_eq!(classify(&frame), Pkt::Expresslane);
+        frame
+    }
+
+    /// Degrade the client by a stall, with copies of one downlink frame.
     fn client_degrades(&mut self) {
-        self.on_client(|c| c.degrade_expresslane());
+        let frame = self.downlink_frame();
+        self.client_receives(&frame);
+        for copy in 0..STALL_FRAMES {
+            self.client_receives(&frame);
+            if copy < STALL_SECONDS {
+                self.client.age_expresslane_rx_stall(SECOND);
+            }
+        }
         assert_eq!(self.client.expresslane_state(), Degraded);
         self.pump();
     }
@@ -758,7 +777,7 @@ fn data_flows_in_every_state_after_every_change(
         let mut fx = Fx::in_states(states, engine);
         fx.change(change);
         // An engine that takes the session again restarts its counter. See
-        // `a_change_of_downlink_sender_keeps_data_flowing`.
+        // `a_downlink_sender_that_restarts_its_counter_stalls_for_a_bounded_time`.
         if !engine {
             assert_eq!(fx.outcome(), Outcome::Flows, "{change:?}");
         }
@@ -1267,6 +1286,48 @@ fn handover(handover: Handover, client: ExpresslaneState) -> Fx {
     fx
 }
 
+/// The client rejects the new sender's frames as replays until it degrades or fails.
+#[test_matrix(
+    [Handover::TakenAgain, Handover::Evicted],
+    [Active, Degraded],
+    [false, true]
+)]
+fn a_downlink_sender_that_restarts_its_counter_stalls_for_a_bounded_time(
+    by: Handover,
+    client: ExpresslaneState,
+    keepalive: bool,
+) {
+    // A degraded client acks no key, so its server stays inactive.
+    if matches!((by, client), (Handover::TakenAgain, Degraded)) {
+        return;
+    }
+    let mut fx = handover(by, client);
+
+    fx.settle(keepalive);
+
+    let expected = match client {
+        Active => Outcome::Flows,
+        _ => Outcome::Ended,
+    };
+    assert_eq!(fx.outcome(), expected);
+}
+
+#[test_matrix([Handover::TakenAgain, Handover::Evicted])]
+fn a_quiet_downlink_sender_that_restarts_its_counter_stalls_for_a_bounded_time(by: Handover) {
+    let mut fx = handover(by, Active);
+
+    for _ in 0..STALL_FRAMES / 2 {
+        for _ in 0..2 {
+            fx.up();
+            fx.down();
+        }
+        fx.client.age_expresslane_rx_stall(Duration::from_secs(30));
+    }
+
+    assert_eq!(fx.outcome(), Outcome::Flows);
+    assert_eq!(fx.states(), (Degraded, Degraded));
+}
+
 /// The degrade notice overtakes the client's ack of a server key update.
 fn late_key_update_ack_on_a_degraded_server(setup: Setup) -> Fx {
     let mut fx = Fx::active_with(setup);
@@ -1433,7 +1494,7 @@ fn packets_the_connection_sends_next_to_the_engine_are_delivered() {
     let mut fx = Fx::active(true);
 
     for _ in 0..ROUNDS {
-        fx.round(32, true);
+        fx.round(STALL_FRAMES, true);
         let packet = fx.packet();
         fx.connection_sends(&packet);
         fx.pump();
@@ -1454,7 +1515,7 @@ fn packets_the_connection_sends_next_to_an_engine_that_offloads_sends_are_delive
     let mut fx = offloading_engine();
 
     for _ in 0..ROUNDS {
-        fx.round(32, true);
+        fx.round(STALL_FRAMES, true);
         let packet = fx.packet();
         fx.connection_sends(&packet);
         let down = fx.down.lock().unwrap();
