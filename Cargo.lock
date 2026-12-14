@@ -376,7 +376,6 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "log",
- "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -2826,16 +2825,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prettyplease"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
-dependencies = [
- "proc-macro2",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4735,8 +4724,7 @@ dependencies = [
 [[package]]
 name = "wolfssl"
 version = "8.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4580c7da4d1db0699b6d878a287168cbdd3c85e67c91862087cc57ffe311935d"
+source = "git+https://github.com/expressvpn/wolfssl-rs.git?rev=41b03cf#41b03cfce45fe1dc152165a1cf7fce924fcc492a"
 dependencies = [
  "bytes",
  "log",
@@ -4746,9 +4734,8 @@ dependencies = [
 
 [[package]]
 name = "wolfssl-sys"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e04fb531435ec8ba1852ee9df66ab351cdb1e3aec1da4013787ae93efa3adac6"
+version = "5.4.0"
+source = "git+https://github.com/expressvpn/wolfssl-rs.git?rev=41b03cf#41b03cfce45fe1dc152165a1cf7fce924fcc492a"
 dependencies = [
  "autotools",
  "bindgen 0.73.2",

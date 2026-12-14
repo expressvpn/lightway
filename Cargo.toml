@@ -81,3 +81,11 @@ tun-rs = { version = "2.8.8", features = ["async"] }
 windows-sys = "0.61.0"
 wolfssl = "8.2.0"
 uniffi = "0.32"
+
+# Temporary: build wolfSSL with the ARMv8 crypto assembly (`--enable-armasm`,
+# i.e. -p:WolfSSLAarch64Asm=true) on aarch64-pc-windows-msvc, so CI produces an
+# ARM64 Windows client to compare against the plain-C build.
+# Drop once the change is released to crates.io.
+[patch.crates-io]
+wolfssl = { git = "https://github.com/expressvpn/wolfssl-rs.git", rev = "41b03cf" }
+wolfssl-sys = { git = "https://github.com/expressvpn/wolfssl-rs.git", rev = "41b03cf" }
