@@ -13,7 +13,7 @@ readme = "README.md"
 default = ["wolfssl"]
 # Enable additional APIs to support wire protocol fuzzing
 fuzzing_api = []
-wolfssl = ["dep:wolfssl", "wolfssl/system_ca_certs", "wolfssl/postquantum"]
+wolfssl = ["dep:wolfssl", "dep:wolfssl-sys", "wolfssl/system_ca_certs", "wolfssl/postquantum"]
 boringssl = ["dep:boringssl"]
 debug = ["wolfssl?/debug", "boringssl?/debug"]
 
@@ -36,6 +36,9 @@ rand_core = "0.10.0"
 thiserror.workspace = true
 tracing.workspace = true
 wolfssl = { workspace = true, optional = true }
+# Temporary: raw bindings, only so `Cipher::resolve` can read back the
+# ARMv8 crypto flags wolfSSL set on an `Aes` context. See cipher.rs.
+wolfssl-sys = { workspace = true, optional = true }
 boringssl = { path = "../lightway-boring", package = "lightway-boring", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
