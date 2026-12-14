@@ -816,6 +816,11 @@ impl<AppState: Send> Connection<AppState> {
         self.expresslane.state
     }
 
+    #[cfg(test)]
+    pub(crate) fn degrade_expresslane(&mut self) {
+        self.set_expresslane_degraded();
+    }
+
     /// Get the current connection activity statistics.
     pub fn activity(&self) -> ConnectionActivity {
         self.activity

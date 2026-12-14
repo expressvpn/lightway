@@ -888,4 +888,6 @@ mod tests {
         p.pump();
         assert!(p.client.activity().last_outside_data_received > accepted);
     }
+
+    mod expresslane_fallback;
 }

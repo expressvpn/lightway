@@ -1278,6 +1278,7 @@ async fn server_follows_client_degrade() {
     assert_eq!(server_state, ExpresslaneState::Degraded);
 }
 
+/// The inactive state is covered on the in-memory transport.
 #[test_case(None, ExpresslaneState::Active; "active")]
 #[test_case(Some(Arc::new(AlwaysZeroStats)), ExpresslaneState::Degraded; "degraded")]
 #[tokio::test]
