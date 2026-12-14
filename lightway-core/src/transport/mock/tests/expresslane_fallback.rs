@@ -410,17 +410,21 @@ impl Fx {
                 fx.retransmits_run_out();
             }
             (Degraded, Degraded) => fx.client_degrades(),
+            // No notice arrives, now or later, and the client acks no server key.
             (Degraded, Active) | (Degraded, Inactive) => {
                 fx.lose = every(Dir::Up, Pkt::Config);
                 fx.client_degrades();
                 fx.retransmits_run_out();
                 if states.1 == Inactive {
-                    fx.key_update_times_out(Side::Server);
+                    fx.key_update(Side::Server);
+                    fx.retransmits_run_out();
                 }
             }
             _ => fx.retransmits_run_out(),
         }
-        fx.lose = nothing();
+        if states.0 != Degraded || states.1 == Degraded {
+            fx.lose = nothing();
+        }
         assert_eq!(fx.states(), states);
         fx
     }
@@ -587,7 +591,8 @@ impl Fx {
         for _ in 0..2 * ROUNDS {
             self.retransmit();
         }
-        assert!(self.client_timers.is_empty() && self.server_timers.is_empty());
+        let notice = usize::from(self.client.expresslane_state() == Degraded);
+        assert!(self.client_timers.len() <= notice && self.server_timers.is_empty());
     }
 
     fn key_update(&mut self, by: Side) {
@@ -676,9 +681,9 @@ impl Fx {
             Change::Roam => self.roam(),
             Change::SessionIdRotation => self.session_id_rotation(),
             Change::SilentSessionIdRotation => {
-                self.lose = every(Dir::Down, Pkt::Other);
+                let lose = std::mem::replace(&mut self.lose, every(Dir::Down, Pkt::Other));
                 self.session_id_rotation();
-                self.lose = nothing();
+                self.lose = lose;
             }
             Change::ClientKeyUpdate => self.key_update(Side::Client),
             Change::ServerKeyUpdate => self.key_update(Side::Server),
@@ -789,11 +794,9 @@ fn data_flows_through_a_degrade(loss: Loss, engine: bool) {
     fx.settle(true);
     assert_eq!(fx.outcome(), Outcome::Flows);
 
-    let server = match loss {
-        Loss::EveryConfig => Active,
-        _ => Degraded,
-    };
-    assert_eq!(fx.states(), (Degraded, server));
+    // Whatever was lost, the notice arrived and the client got its ack.
+    assert_eq!(fx.states(), (Degraded, Degraded));
+    assert!(fx.client_timers.is_empty());
 }
 
 /// A peer key reactivates `by` after a timed out key update. Until its next
@@ -874,6 +877,54 @@ fn a_server_that_missed_the_degrade_falls_back_at_its_next_key_update() {
     assert_eq!(fx.outcome(), Outcome::Flows);
 }
 
+/// The first degrade notices are lost, and a resent one arrives.
+#[test]
+fn a_server_that_missed_the_degrade_stops_sending_expresslane() {
+    let mut fx = server_that_missed_the_degrade();
+    fx.lose = every(Dir::Down, Pkt::Expresslane);
+
+    fx.settle(true);
+
+    assert_eq!(fx.outcome(), Outcome::Flows);
+    assert_eq!(fx.states(), (Degraded, Degraded));
+}
+
+/// The server acks each resent notice too, so the client can stop.
+#[test]
+fn a_degrade_notice_is_resent_until_an_ack_arrives() {
+    let mut fx = Fx::active(false);
+    fx.lose = every(Dir::Down, Pkt::Ack);
+    fx.client_degrades();
+    assert_eq!(fx.states(), (Degraded, Degraded));
+
+    for _ in 0..3 * ROUNDS {
+        fx.retransmit();
+    }
+    assert!(!fx.client_timers.is_empty());
+
+    fx.lose = nothing();
+    fx.retransmit();
+    fx.retransmit();
+    assert!(fx.client_timers.is_empty());
+}
+
+/// A degraded client acks no key, so the server stops resending its own.
+#[test]
+fn a_server_that_follows_a_degrade_gives_its_key_update_up() {
+    let mut fx = Fx::active(false);
+    fx.lose = every(Dir::Down, Pkt::Config);
+    fx.key_update(Side::Server);
+    fx.lose = nothing();
+    assert!(!fx.server_timers.is_empty());
+
+    fx.client_degrades();
+    fx.retransmits_run_out();
+
+    assert!(fx.client_timers.is_empty() && fx.server_timers.is_empty());
+    assert_eq!(fx.states(), (Degraded, Degraded));
+    assert_eq!(fx.outcome(), Outcome::Flows);
+}
+
 fn server_that_missed_the_degrade() -> Fx {
     let mut fx = Fx::active(false);
     fx.lose = Box::new(|dir, pkt| match dir {
@@ -883,7 +934,6 @@ fn server_that_missed_the_degrade() -> Fx {
     fx.settle(true);
     fx.retransmits_run_out();
     assert_eq!(fx.states(), (Degraded, Active));
-    fx.lose = every(Dir::Down, Pkt::Expresslane);
     fx
 }
 

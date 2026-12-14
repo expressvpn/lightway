@@ -2171,6 +2171,10 @@ impl<AppState: Send> Connection<AppState> {
             return Ok(());
         }
 
+        if matches!(self.expresslane.state, ExpresslaneState::Degraded) {
+            return self.degrade_notice_tick(last_config);
+        }
+
         // If self key is equal to last retransmit key, it means peer has
         // already acknowledged. We can ignore the tick
         if last_config.key == self.expresslane.data.self_key() {
@@ -2179,15 +2183,6 @@ impl<AppState: Send> Connection<AppState> {
         }
 
         if self.expresslane.retransmit_count >= MAX_RETRANSMISSION_ATTEMPTS {
-            // Degraded is terminal for the session; an unacked degrade notice
-            // lands here too and must not undo it.
-            if matches!(self.expresslane.state, ExpresslaneState::Degraded) {
-                warn!("Expresslane degrade notice transmit timed out");
-                // resolved_config_counter is left stale here on purpose: Degraded is checked
-                // before rotation_outstanding() in the forcing path, so it can never gate on it.
-                return Ok(());
-            }
-
             warn!("Expresslane config transmit timed out, setting expresslane to inactive");
             self.set_expresslane_state(ExpresslaneState::Inactive);
             // The stamp was taken before the outcome was known. Drop it so
@@ -2212,6 +2207,28 @@ impl<AppState: Send> Connection<AppState> {
         );
 
         let msg = wire::Frame::ExpresslaneConfig(last_config);
+        self.send_frame_or_queue(msg)
+    }
+
+    /// Resend the degrade notice until acked; nothing else stops the peer.
+    /// Any other pending key share ends here, as a degraded peer acks no key.
+    fn degrade_notice_tick(&mut self, notice: wire::ExpresslaneConfig) -> ConnectionResult<()> {
+        if !notice.is_degrade_notice() || !self.expresslane.rotation_outstanding() {
+            return Ok(());
+        }
+
+        if self.expresslane.retransmit_count == MAX_RETRANSMISSION_ATTEMPTS {
+            warn!("Expresslane degrade notice not acked, still resending it");
+        }
+        self.expresslane.retransmit_count = self.expresslane.retransmit_count.saturating_add(1);
+
+        (self.schedule_tick_cb)(
+            self.expresslane.degrade_notice_wait_time(),
+            &mut self.app_state,
+            TickType::ExpresslaneKeyShareTick(ExpresslaneTickData(notice)),
+        );
+
+        let msg = wire::Frame::ExpresslaneConfig(notice);
         self.send_frame_or_queue(msg)
     }
 
@@ -2311,10 +2328,14 @@ impl<AppState: Send> Connection<AppState> {
         }
 
         // Dont allow to update the expresslane status, if expresslane is degraded
-        // This also bypasses sending ACK, since peer should not enable
-        // expresslane
+        // A key gets no ACK either, since peer should not enable expresslane
         if matches!(self.expresslane.state, ExpresslaneState::Degraded) {
-            debug!("Ignoring expresslane config from peer (expresslane degraded)");
+            if config.is_degrade_notice() {
+                // The peer resends until acked, and the first ack may be lost.
+                self.ack_expresslane_config(config);
+            } else {
+                debug!("Ignoring expresslane config from peer (expresslane degraded)");
+            }
             return Ok(());
         }
 
@@ -2330,7 +2351,7 @@ impl<AppState: Send> Connection<AppState> {
             self.expresslane.data.update_peer_key(config.key)?;
             debug!("Updating expresslane peer keys");
             self.expresslane_key_changed();
-        } else if config.key.is_invalid() {
+        } else if config.is_degrade_notice() {
             // Degrade notice from `set_expresslane_degraded`. A failed key
             // update also sends enabled=false, but with a random key.
             debug!("Peer has degraded expresslane, setting state to Degraded");
