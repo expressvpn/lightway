@@ -1,0 +1,80 @@
+# Temporary: builds only the Windows ARM64 wolfSSL client, so the
+# `--enable-armasm` (-p:WolfSSLAarch64Asm=true) build can be compared against a
+# plain-C one without opening a PR.
+#
+# The regular CI (ci.yaml) only triggers on push to main and on pull_request,
+# so nothing else runs on this branch. Delete this file together with the
+# [patch.crates-io] entry in Cargo.toml.
+name: ARMASM / windows arm64
+on:
+  push:
+    branches: [enable-armasm]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  armasm-build:
+    name: Windows ARM64 client (wolfssl, armasm)
+    runs-on: windows-11-arm
+    env:
+      FORCE_COLOR: 1
+      TARGET: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Get Rust version
+        id: rust-version
+        shell: bash
+        run: |
+          RUST_VERSION=$(grep "FROM rust" Earthfile | awk -F'[:\\-]' '{print $2}')
+          echo "version=${RUST_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/
+          key: ${{ runner.os }}-arm64-cargo-armasm-${{ hashFiles('**/Cargo.lock') }}
+
+      # --locked builds exactly the graph in Cargo.lock. Re-resolving here
+      # instead re-picks transitive versions on every run: bindgen 0.73 accepts
+      # `syn = ">=2, <4"` and `prettyplease = ">=0.2.7, <0.4"` independently, and
+      # a re-resolve once paired bindgen's syn 2 with prettyplease's syn 3, which
+      # does not compile. To pick up a new wolfssl-rs commit, run
+      # `cargo update -p wolfssl -p wolfssl-sys` locally and commit the resulting
+      # Cargo.lock in the same change.
+      - name: Build lightway client
+        run: cargo build --locked --release --bin lightway-client --target aarch64-pc-windows-msvc
+
+      # Guards against silently comparing two identical binaries: if the
+      # msbuild property did not take effect, no armv8 objects are produced
+      # and the build is a plain-C one despite the patched dependency.
+      - name: Verify ARMv8 assembly was actually built
+        shell: bash
+        run: |
+          objs=$(find target -name 'armv8-*.obj' | sort)
+          if [ -z "$objs" ]; then
+            echo "::error::No armv8 assembly objects found - WolfSSLAarch64Asm did not take effect"
+            exit 1
+          fi
+          echo "ARMv8 assembly objects linked in:"
+          echo "$objs"
+
+      - name: Upload lightway-client artifact
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: lightway-client-aarch64-pc-windows-msvc-wolfssl-armasm
+          path: target/aarch64-pc-windows-msvc/release/lightway-client.exe
