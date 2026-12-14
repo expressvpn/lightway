@@ -889,5 +889,209 @@ mod tests {
         assert!(p.client.activity().last_outside_data_received > accepted);
     }
 
+    use crate::connection::expresslane::{
+        EXPRESSLANE_RX_STALL_MIN_FRAMES as STALL_FRAMES,
+        EXPRESSLANE_RX_STALL_MIN_SECONDS as STALL_SECONDS,
+    };
+
+    fn rejects(conn: &mut Connection<()>, frame: &BytesMut, n: u32) {
+        for _ in 0..n {
+            let err = conn
+                .outside_data_received(OutsidePacket::Wire(&mut frame.clone()))
+                .unwrap_err();
+            assert!(!conn.is_fatal(&err), "{err}");
+        }
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// Bring `conn` one rejected frame short of a stall.
+    fn nearly_stalled(conn: &mut Connection<()>, frame: &BytesMut) {
+        for _ in 1..STALL_SECONDS {
+            rejects(conn, frame, 1);
+            conn.age_expresslane_rx_stall(SECOND);
+        }
+        rejects(conn, frame, STALL_FRAMES - STALL_SECONDS);
+    }
+
+    fn expresslane_pair_with_replay() -> (Pair, BytesMut) {
+        let mut p = expresslane_pair();
+        let frame = p.downlink_expresslane_frame();
+        p.client_receives(&frame).unwrap();
+        (p, frame)
+    }
+
+    /// A config turning expresslane off; with the invalid key, a degrade notice.
+    fn expresslane_off(session: crate::SessionId, key: crate::wire::ExpresslaneKey) -> BytesMut {
+        let mut buf = BytesMut::new();
+        crate::wire::Header {
+            version: Version::MAXIMUM,
+            aggressive_mode: false,
+            expresslane_data: false,
+            session,
+        }
+        .append_to_wire(&mut buf);
+        crate::wire::Frame::ExpresslaneConfig(crate::wire::ExpresslaneConfig {
+            version: crate::ExpresslaneVersion::MAX,
+            enabled: false,
+            ack: false,
+            counter: u64::MAX,
+            key,
+        })
+        .append_to_wire(&mut buf);
+        buf
+    }
+
+    #[test_case::test_case(false; "replayed")]
+    #[test_case::test_case(true; "forged")]
+    fn a_stalled_expresslane_receive_path_degrades_an_active_client(forge: bool) {
+        let (mut p, frame) = expresslane_pair_with_replay();
+        let rejected = if forge { forged(&frame) } else { frame };
+
+        nearly_stalled(&mut p.client, &rejected);
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Active);
+        rejects(&mut p.client, &rejected, 1);
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Degraded);
+
+        p.pump();
+        assert_eq!(p.server.expresslane_state(), ExpresslaneState::Degraded);
+        let delivered = p.client_tun.0.lock().unwrap().len();
+        let mut down = BytesMut::from(&b"\x40down"[..]);
+        p.server.inside_data_received(&mut down).unwrap();
+        p.pump();
+        assert_eq!(p.client_tun.0.lock().unwrap().len(), delivered + 1);
+    }
+
+    #[test]
+    fn a_stall_while_expresslane_is_degraded_fails_the_client() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+        let notice = expresslane_off(p.client.session_id(), crate::wire::ExpresslaneKey::INVALID);
+        p.client_receives(&notice).unwrap();
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Degraded);
+
+        nearly_stalled(&mut p.client, &frame);
+        let err = p.client_receives(&frame).unwrap_err();
+        assert!(matches!(err, ConnectionError::ExpresslaneReceiveStalled));
+        assert!(p.client.is_fatal(&err));
+    }
+
+    #[test]
+    fn a_stall_while_expresslane_is_inactive_degrades_it() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+        let off = expresslane_off(p.client.session_id(), [1; 32].into());
+        p.client_receives(&off).unwrap();
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Inactive);
+
+        nearly_stalled(&mut p.client, &frame);
+        rejects(&mut p.client, &frame, 1);
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Degraded);
+    }
+
+    #[test]
+    fn a_peer_that_ignores_the_degrade_fails_the_client() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+        nearly_stalled(&mut p.client, &frame);
+        rejects(&mut p.client, &frame, 1);
+        p.pump();
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Degraded);
+
+        nearly_stalled(&mut p.client, &frame);
+        let err = p.client_receives(&frame).unwrap_err();
+        assert!(matches!(err, ConnectionError::ExpresslaneReceiveStalled));
+    }
+
+    #[test]
+    fn a_burst_of_rejected_expresslane_frames_is_not_a_stall() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+
+        rejects(&mut p.client, &frame, 10 * STALL_FRAMES);
+
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Active);
+    }
+
+    #[test]
+    fn a_few_rejected_expresslane_frames_are_not_a_stall() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+
+        nearly_stalled(&mut p.client, &frame);
+
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Active);
+    }
+
+    #[test]
+    fn rejected_expresslane_frames_far_apart_degrade_a_client() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+
+        for _ in 0..STALL_FRAMES - 1 {
+            rejects(&mut p.client, &frame, 1);
+            p.client.age_expresslane_rx_stall(Duration::from_secs(30));
+        }
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Active);
+        rejects(&mut p.client, &frame, 1);
+
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Degraded);
+    }
+
+    #[test]
+    fn a_decrypted_expresslane_frame_ends_a_run_of_rejected_ones() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+
+        for _ in 0..2 * STALL_FRAMES {
+            rejects(&mut p.client, &frame, 1);
+            p.client.age_expresslane_rx_stall(SECOND);
+            let good = p.downlink_expresslane_frame();
+            p.client_receives(&good).unwrap();
+        }
+        rejects(&mut p.client, &frame, 1);
+
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Active);
+    }
+
+    #[test]
+    fn offloaded_receive_traffic_ends_a_run_of_rejected_frames() {
+        let (mut p, frame) = expresslane_pair_with_replay();
+        nearly_stalled(&mut p.client, &frame);
+
+        p.client.mark_offload_activity(true, false);
+        rejects(&mut p.client, &frame, 1);
+
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Active);
+    }
+
+    /// Counter zero is a replay before any key lookup, so anyone can forge it.
+    #[test]
+    fn rejected_expresslane_frames_cannot_fail_a_client_without_a_peer_key() {
+        let mut p = pair(WIRE_HEADER).pump_to_online();
+        assert_eq!(p.client.expresslane_state(), ExpresslaneState::Disabled);
+        let mut frame = BytesMut::new();
+        crate::wire::Header {
+            version: Version::MAXIMUM,
+            aggressive_mode: false,
+            expresslane_data: true,
+            session: p.client.session_id(),
+        }
+        .append_to_wire(&mut frame);
+        frame.extend_from_slice(&[0; 40]);
+
+        nearly_stalled(&mut p.client, &frame);
+        rejects(&mut p.client, &frame, 2 * STALL_FRAMES);
+    }
+
+    #[test]
+    fn a_server_only_drops_rejected_expresslane_frames() {
+        let mut p = expresslane_pair();
+        let mut up = BytesMut::from(&b"\x40up"[..]);
+        p.client.inside_data_received(&mut up).unwrap();
+        let frame = p.server_io.inbox().lock().unwrap().pop_front().unwrap();
+        p.server
+            .outside_data_received(OutsidePacket::Wire(&mut frame.clone()))
+            .unwrap();
+
+        nearly_stalled(&mut p.server, &frame);
+        rejects(&mut p.server, &frame, 2 * STALL_FRAMES);
+
+        assert_eq!(p.server.expresslane_state(), ExpresslaneState::Active);
+    }
+
     mod expresslane_fallback;
 }
