@@ -977,6 +977,45 @@ fn keepalives_recover_from_lost_expresslane_frames(dir: Dir, engine: bool) {
     assert_eq!(fx.states(), (Degraded, Degraded));
 }
 
+/// Under ten packets per keepalive: the count carries over until it can be judged.
+#[test_matrix([Dir::Up, Dir::Down])]
+fn lost_expresslane_frames_of_a_quiet_connection_are_recovered(dir: Dir) {
+    let mut fx = Fx::active(false);
+    fx.lose = every(dir, Pkt::Expresslane);
+
+    for _ in 0..ROUNDS {
+        fx.round(8, true);
+    }
+
+    assert_eq!(fx.outcome(), Outcome::Flows);
+    assert_eq!(fx.states(), (Degraded, Degraded));
+}
+
+#[test_matrix([Dir::Up, Dir::Down])]
+fn idle_keepalives_do_not_clear_the_loss_seen_before_them(dir: Dir) {
+    fn lossy_window(fx: &mut Fx) {
+        for _ in 0..12 {
+            fx.up();
+            fx.down();
+        }
+        fx.keepalive();
+    }
+    let mut fx = Fx::active(false);
+    fx.keepalive();
+    fx.lose = every(dir, Pkt::Expresslane);
+
+    lossy_window(&mut fx);
+    lossy_window(&mut fx);
+    for _ in 0..ROUNDS {
+        fx.keepalive();
+    }
+    assert_eq!(fx.states(), (Active, Active));
+    lossy_window(&mut fx);
+
+    assert_eq!(fx.states(), (Degraded, Degraded));
+    assert_eq!(fx.outcome(), Outcome::Flows);
+}
+
 #[test]
 fn a_server_that_missed_the_degrade_falls_back_at_its_next_key_update() {
     let mut fx = server_that_missed_the_degrade();
