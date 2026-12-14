@@ -72,6 +72,9 @@ pub const DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL: Duration = Duration::from_
 /// the peer's counter snapshot, so one is never enough.
 pub(crate) const EXPRESSLANE_DEGRADE_STRIKES: u8 = 3;
 
+/// A direction's strikes are forgotten this long after its last bad window.
+pub(crate) const EXPRESSLANE_STRIKES_EXPIRY: Duration = Duration::from_mins(10);
+
 /// Consecutive health windows without a stats reading, in either direction,
 /// before the connection stops flying blind and degrades.
 pub(crate) const EXPRESSLANE_MISSING_STATS_LIMIT: u8 = 3;
@@ -207,6 +210,8 @@ pub(crate) struct Expresslane<AppState: Send> {
     pub(crate) inbound_strikes: u8,
     /// Outbound loss strike bucket; +1 per bad window, -1 per good one
     pub(crate) outbound_strikes: u8,
+    pub(crate) inbound_last_bad: Option<Instant>,
+    pub(crate) outbound_last_bad: Option<Instant>,
     /// Consecutive health windows where the local provider failed to read
     pub(crate) missing_local_readings: u8,
     /// Consecutive health windows where the peer's keepalive payload carried no reading
@@ -249,6 +254,8 @@ impl<AppState: Send> Expresslane<AppState> {
             last_snapshot_recv: 0,
             inbound_strikes: 0,
             outbound_strikes: 0,
+            inbound_last_bad: None,
+            outbound_last_bad: None,
             missing_local_readings: 0,
             missing_peer_reports: 0,
             data: ExpresslaneData::new(ExpresslaneVersion::Unknown),

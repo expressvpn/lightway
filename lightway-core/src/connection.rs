@@ -2001,32 +2001,40 @@ impl<AppState: Send> Connection<AppState> {
         Ok(())
     }
 
-    /// Check if packet drops exceed threshold
-    /// Returns true if drops detected (sent >= min packets and loss ratio > threshold)
-    fn has_packet_drops(sent: u64, received: u64) -> bool {
-        const MIN_PACKETS_FOR_LOSS_CHECK: u64 = 10;
-        const PACKET_LOSS_RATIO_THRESHOLD: f64 = 0.50; // 50%
+    /// Packets a direction must send before its loss is judged. Fewer carry over.
+    const MIN_PACKETS_FOR_LOSS_CHECK: u64 = 10;
 
-        if sent < MIN_PACKETS_FOR_LOSS_CHECK {
-            return false;
-        }
+    /// Check if packet drops exceed threshold
+    fn has_packet_drops(sent: u64, received: u64) -> bool {
+        const PACKET_LOSS_RATIO_THRESHOLD: f64 = 0.50; // 50%
 
         let packet_loss = sent.saturating_sub(received);
         let loss_ratio = packet_loss as f64 / sent as f64;
         loss_ratio > PACKET_LOSS_RATIO_THRESHOLD
     }
 
-    /// Fold one keepalive window into a direction's strike counter, as a
+    /// Fold a judged window into a direction's strike counter, as a
     /// leaky bucket: a bad window adds one, a good window drains one.
     /// Draining rather than clearing is what stops an attacker from
     /// resetting the count with one clean window between drop bursts.
-    /// Returns the updated count and whether it now warrants degrading.
-    fn advance_strikes(strikes: u8, sent: u64, received: u64) -> (u8, bool) {
+    /// `None` when too few packets were sent to judge.
+    fn advance_strikes(strikes: u8, sent: u64, received: u64) -> Option<(u8, bool)> {
+        if sent < Self::MIN_PACKETS_FOR_LOSS_CHECK {
+            return None;
+        }
         if !Self::has_packet_drops(sent, received) {
-            return (strikes.saturating_sub(1), false);
+            return Some((strikes.saturating_sub(1), false));
         }
         let strikes = strikes.saturating_add(1);
-        (strikes, strikes >= expresslane::EXPRESSLANE_DEGRADE_STRIKES)
+        Some((strikes, strikes >= expresslane::EXPRESSLANE_DEGRADE_STRIKES))
+    }
+
+    /// Strikes, or none once they expired.
+    fn unexpired_strikes(strikes: u8, last_bad: Option<Instant>, now: Instant) -> u8 {
+        let expired = last_bad.is_some_and(|at| {
+            now.saturating_duration_since(at) >= expresslane::EXPRESSLANE_STRIKES_EXPIRY
+        });
+        if expired { 0 } else { strikes }
     }
 
     /// Check expresslane health from keepalive pong payload
@@ -2101,47 +2109,61 @@ impl<AppState: Send> Connection<AppState> {
             );
         }
 
-        // Compute per-interval deltas for both sides.
+        // Deltas since each direction was last judged, maybe several keepalives ago.
         let my_sent_delta = current_sent.wrapping_sub(self.expresslane.last_snapshot_sent);
         let my_recv_delta = current_recv.wrapping_sub(self.expresslane.last_snapshot_recv);
         let peer_sent_delta = total_peer_sent.wrapping_sub(self.expresslane.prev_peer_sent);
         let peer_recv_delta = total_peer_recv.wrapping_sub(self.expresslane.prev_peer_recv);
-
-        // Update snapshots
-        self.expresslane.prev_peer_sent = total_peer_sent;
-        self.expresslane.prev_peer_recv = total_peer_recv;
-        self.expresslane.last_snapshot_sent = current_sent;
-        self.expresslane.last_snapshot_recv = current_recv;
 
         trace!(
             peer_sent_delta,
             my_recv_delta, my_sent_delta, peer_recv_delta, "Packet stats",
         );
 
-        // Inbound packet drops
-        let (inbound_strikes, degrade) = Self::advance_strikes(
+        let now = Instant::now();
+
+        // Inbound packet drops. Snapshots move only when a direction is judged.
+        let strikes = Self::unexpired_strikes(
             self.expresslane.inbound_strikes,
-            peer_sent_delta,
-            my_recv_delta,
+            self.expresslane.inbound_last_bad,
+            now,
         );
-        self.expresslane.inbound_strikes = inbound_strikes;
-        if degrade {
-            warn!("Expresslane degraded (INBOUND): Falling back to DTLS");
-            self.set_expresslane_degraded();
-            return Ok(());
+        if let Some((inbound_strikes, degrade)) =
+            Self::advance_strikes(strikes, peer_sent_delta, my_recv_delta)
+        {
+            self.expresslane.prev_peer_sent = total_peer_sent;
+            self.expresslane.last_snapshot_recv = current_recv;
+            if inbound_strikes > strikes {
+                self.expresslane.inbound_last_bad = Some(now);
+            }
+            self.expresslane.inbound_strikes = inbound_strikes;
+            if degrade {
+                warn!("Expresslane degraded (INBOUND): Falling back to DTLS");
+                self.set_expresslane_degraded();
+                return Ok(());
+            }
         }
 
         // Outbound packet drops
-        let (outbound_strikes, degrade) = Self::advance_strikes(
+        let strikes = Self::unexpired_strikes(
             self.expresslane.outbound_strikes,
-            my_sent_delta,
-            peer_recv_delta,
+            self.expresslane.outbound_last_bad,
+            now,
         );
-        self.expresslane.outbound_strikes = outbound_strikes;
-        if degrade {
-            warn!("Expresslane degraded (OUTBOUND): Falling back to DTLS");
-            self.set_expresslane_degraded();
-            return Ok(());
+        if let Some((outbound_strikes, degrade)) =
+            Self::advance_strikes(strikes, my_sent_delta, peer_recv_delta)
+        {
+            self.expresslane.last_snapshot_sent = current_sent;
+            self.expresslane.prev_peer_recv = total_peer_recv;
+            if outbound_strikes > strikes {
+                self.expresslane.outbound_last_bad = Some(now);
+            }
+            self.expresslane.outbound_strikes = outbound_strikes;
+            if degrade {
+                warn!("Expresslane degraded (OUTBOUND): Falling back to DTLS");
+                self.set_expresslane_degraded();
+                return Ok(());
+            }
         }
 
         Ok(())
@@ -3143,7 +3165,7 @@ mod tests {
 
     #[test]
     fn single_bad_window_does_not_degrade() {
-        assert_eq!(Conn::advance_strikes(0, BAD.0, BAD.1), (1, false));
+        assert_eq!(Conn::advance_strikes(0, BAD.0, BAD.1), Some((1, false)));
     }
 
     #[test]
@@ -3152,30 +3174,30 @@ mod tests {
         let mut strikes = 0;
         for window in 1..threshold {
             let degrade;
-            (strikes, degrade) = Conn::advance_strikes(strikes, BAD.0, BAD.1);
+            (strikes, degrade) = Conn::advance_strikes(strikes, BAD.0, BAD.1).unwrap();
             assert_eq!((strikes, degrade), (window, false));
         }
         assert_eq!(
             Conn::advance_strikes(strikes, BAD.0, BAD.1),
-            (threshold, true)
+            Some((threshold, true))
         );
     }
 
     #[test]
     fn good_window_drains_one_strike() {
-        let (strikes, _) = Conn::advance_strikes(0, BAD.0, BAD.1);
-        let (strikes, _) = Conn::advance_strikes(strikes, BAD.0, BAD.1);
+        let (strikes, _) = Conn::advance_strikes(0, BAD.0, BAD.1).unwrap();
+        let (strikes, _) = Conn::advance_strikes(strikes, BAD.0, BAD.1).unwrap();
         assert_eq!(strikes, 2);
         assert_eq!(
             Conn::advance_strikes(strikes, GOOD.0, GOOD.1),
-            (1, false),
+            Some((1, false)),
             "a clean window drains one strike, it does not clear the bucket"
         );
     }
 
     #[test]
     fn drain_floors_at_zero() {
-        assert_eq!(Conn::advance_strikes(0, GOOD.0, GOOD.1), (0, false));
+        assert_eq!(Conn::advance_strikes(0, GOOD.0, GOOD.1), Some((0, false)));
     }
 
     /// An attacker alternating (threshold - 1) bad windows with one clean
@@ -3188,21 +3210,48 @@ mod tests {
         for _ in 0..10 {
             for _ in 0..threshold - 1 {
                 let degrade;
-                (strikes, degrade) = Conn::advance_strikes(strikes, BAD.0, BAD.1);
+                (strikes, degrade) = Conn::advance_strikes(strikes, BAD.0, BAD.1).unwrap();
                 if degrade {
                     return;
                 }
             }
-            (strikes, _) = Conn::advance_strikes(strikes, GOOD.0, GOOD.1);
+            (strikes, _) = Conn::advance_strikes(strikes, GOOD.0, GOOD.1).unwrap();
         }
         panic!("pulsed drop pattern never degraded, bucket stuck at {strikes}");
     }
 
     #[test]
-    fn idle_window_is_not_a_strike() {
+    fn a_window_with_too_few_packets_is_not_judged() {
+        assert_eq!(Conn::advance_strikes(1, BELOW_MIN.0, BELOW_MIN.1), None);
+        assert_eq!(Conn::advance_strikes(1, 0, 0), None);
+    }
+
+    #[test]
+    fn the_smallest_window_that_is_judged() {
+        let min = Conn::MIN_PACKETS_FOR_LOSS_CHECK;
+        assert_eq!(Conn::advance_strikes(1, min, 0), Some((2, false)));
+        assert_eq!(Conn::advance_strikes(1, min, min), Some((0, false)));
+    }
+
+    #[test]
+    fn strikes_expire_after_a_while_without_a_bad_window() {
+        let t0 = Instant::now();
+        let expiry = expresslane::EXPRESSLANE_STRIKES_EXPIRY;
+        assert_eq!(Conn::unexpired_strikes(2, None, t0 + expiry), 2);
+        assert_eq!(Conn::unexpired_strikes(2, Some(t0), t0 + expiry / 2), 2);
+        assert_eq!(Conn::unexpired_strikes(2, Some(t0), t0 + expiry), 0);
+    }
+
+    #[test]
+    fn a_bad_window_after_expired_strikes_does_not_degrade() {
+        let t0 = Instant::now();
+        let (strikes, _) = Conn::advance_strikes(0, BAD.0, BAD.1).unwrap();
+        let (strikes, _) = Conn::advance_strikes(strikes, BAD.0, BAD.1).unwrap();
+        let later = t0 + expresslane::EXPRESSLANE_STRIKES_EXPIRY;
+        let strikes = Conn::unexpired_strikes(strikes, Some(t0), later);
         assert_eq!(
-            Conn::advance_strikes(1, BELOW_MIN.0, BELOW_MIN.1),
-            (0, false)
+            Conn::advance_strikes(strikes, BAD.0, BAD.1),
+            Some((1, false))
         );
     }
 
@@ -3210,7 +3259,7 @@ mod tests {
     fn strikes_saturate_instead_of_wrapping() {
         assert_eq!(
             Conn::advance_strikes(u8::MAX, BAD.0, BAD.1),
-            (u8::MAX, true)
+            Some((u8::MAX, true))
         );
     }
 
