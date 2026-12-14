@@ -3,8 +3,7 @@
 #[derive(Copy, Clone, Debug, Default)]
 pub enum KeyShare {
     /// P-521 + ML-KEM-1024 (wolfSSL only)
-    #[cfg(wolfssl)]
-    #[default]
+    #[cfg_attr(wolfssl, default)]
     P521MLKEM1024,
 
     /// X25519 + ML-KEM-768
