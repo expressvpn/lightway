@@ -172,6 +172,8 @@ pub(crate) struct Expresslane<AppState: Send> {
     pub(crate) retransmit_count: u8,
     /// Last key rotation timestamp
     pub(crate) last_key_rotation: Option<Instant>,
+    /// The last key update of this side timed out, and none was acked since.
+    pub(crate) key_update_timed_out: bool,
     /// Peer's total packets sent as of the last received Pong
     pub(crate) prev_peer_sent: u64,
     /// Peer's total packets received as of the last received Pong
@@ -212,6 +214,7 @@ impl<AppState: Send> Expresslane<AppState> {
             resolved_config_counter: 0,
             retransmit_count: 0,
             last_key_rotation: None,
+            key_update_timed_out: false,
             prev_peer_sent: 0,
             prev_peer_recv: 0,
             last_snapshot_sent: 0,

@@ -2190,6 +2190,7 @@ impl<AppState: Send> Connection<AppState> {
             self.expresslane.last_key_rotation = None;
             // Abandoned, not outstanding: the peer already timed out.
             self.expresslane.resolved_config_counter = self.expresslane.config_counter;
+            self.expresslane.key_update_timed_out = true;
             return Ok(());
         }
 
@@ -2321,6 +2322,7 @@ impl<AppState: Send> Connection<AppState> {
                 debug!("Updating expresslane self keys");
                 self.expresslane.retransmit_count = 0;
                 self.expresslane.resolved_config_counter = config.counter;
+                self.expresslane.key_update_timed_out = false;
                 // Self key updated, expresslane may now be ready.
                 self.expresslane_key_changed();
             }
@@ -2509,12 +2511,13 @@ impl<AppState: Send> Connection<AppState> {
 
     /// A key changed: publish it, as Active if both keys are now valid.
     fn expresslane_key_changed(&mut self) {
-        // Degraded is terminal: no key makes it active again.
+        // Never from Degraded, nor after a timed out key update until its next ack.
         if self.expresslane.data.has_valid_keys()
             && !matches!(
                 self.expresslane.state,
                 ExpresslaneState::Active | ExpresslaneState::Degraded
             )
+            && !self.expresslane.key_update_timed_out
         {
             self.set_expresslane_state(ExpresslaneState::Active);
         } else {

@@ -7,7 +7,7 @@ use crate::connection::expresslane::{
     ExpresslaneCb, ExpresslaneCbData, ExpresslaneCbType, ExpresslaneMetrics,
     ExpresslaneMetricsType, ExpresslanePacketStats, ExpresslaneStatsError,
 };
-use crate::wire::{ExpresslaneData, Frame, Header};
+use crate::wire::{ExpresslaneData, ExpresslaneKey, Frame, Header};
 use ExpresslaneState::{Active, Degraded, Disabled, Inactive, WaitingForClient};
 use test_case::test_matrix;
 
@@ -799,10 +799,10 @@ fn data_flows_through_a_degrade(loss: Loss, engine: bool) {
     assert!(fx.client_timers.is_empty());
 }
 
-/// A peer key reactivates `by` after a timed out key update. Until its next
-/// update is acked, `by` sends under a key that update pushed out at the peer.
-fn key_update_after_one_that_timed_out(by: Side) -> Fx {
-    let mut fx = Fx::active(false);
+/// After a timed out key update of `by`, its next one pushes out, at the
+/// peer, the only key `by` had acked. `by` must not send under it.
+fn key_update_after_one_that_timed_out(by: Side, engine: bool) -> Fx {
+    let mut fx = Fx::active(engine);
     let (ack, peer) = match by {
         Side::Client => (Dir::Down, Side::Server),
         Side::Server => (Dir::Up, Side::Client),
@@ -810,17 +810,86 @@ fn key_update_after_one_that_timed_out(by: Side) -> Fx {
     fx.key_update_times_out(by);
     fx.lose = every(ack, Pkt::Ack);
     fx.key_update(peer);
-    assert_eq!(fx.states(), (Active, Active));
     fx
 }
 
 #[test_matrix([Side::Client, Side::Server])]
-fn data_flows_again_after_a_key_update_that_follows_a_timed_out_one(by: Side) {
-    let mut fx = key_update_after_one_that_timed_out(by);
+fn data_flows_through_a_key_update_that_follows_a_timed_out_one(by: Side) {
+    let mut fx = key_update_after_one_that_timed_out(by, false);
 
+    for _ in 0..ROUNDS {
+        assert_eq!(fx.outcome(), Outcome::Flows);
+        fx.retransmit();
+    }
+    fx.lose = nothing();
     fx.settle(false);
 
     assert_eq!(fx.outcome(), Outcome::Flows);
+    assert_eq!(fx.states(), (Active, Active));
+}
+
+/// The engine would send under the key that the client has pushed out.
+#[test]
+fn a_server_whose_key_update_timed_out_hands_the_engine_no_session_until_its_next_ack() {
+    let mut fx = key_update_after_one_that_timed_out(Side::Server, true);
+    let engine = fx.engine.clone().unwrap();
+
+    assert_eq!(fx.states(), (Active, Inactive));
+    assert!(!engine.holds_session());
+    assert_eq!(fx.outcome(), Outcome::Flows);
+
+    fx.lose = nothing();
+    fx.retransmit();
+    assert_eq!(fx.states(), (Active, Active));
+    assert!(engine.holds_session());
+}
+
+/// A consumer that decrypts needs the peer key as soon as the peer has the ack.
+#[test_matrix([Side::Client, Side::Server])]
+fn a_peer_key_is_published_as_inactive_after_a_key_update_timed_out(by: Side) {
+    #[derive(Default)]
+    struct Keys(Mutex<Vec<(ExpresslaneState, ExpresslaneKey, ExpresslaneKey)>>);
+
+    impl ExpresslaneCb<()> for Keys {
+        fn update(&self, _: SessionId, data: ExpresslaneCbData, _: &()) {
+            let publish = (data.state, data.self_key, data.peer_key);
+            self.0.lock().unwrap().push(publish);
+        }
+    }
+
+    let take = |keys: &Keys| std::mem::take(&mut *keys.0.lock().unwrap());
+    let client = Arc::new(Keys::default());
+    let server = Arc::new(Keys::default());
+    let mut fx = Fx::active_with(Setup {
+        client_consumer: Some(client.clone()),
+        server_consumer: Some(server.clone()),
+        ..Default::default()
+    });
+    let (own, other, ack, peer) = match by {
+        Side::Client => (client, server, Dir::Down, Side::Server),
+        Side::Server => (server, client, Dir::Up, Side::Client),
+    };
+
+    fx.key_update_times_out(by);
+    let (state, self_key, old_key) = *take(&own).last().unwrap();
+    assert_eq!(state, Inactive);
+    take(&other);
+
+    // A peer key update; the acks of the update `by` starts on it are lost.
+    fx.lose = every(ack, Pkt::Ack);
+    fx.key_update(peer);
+    let new_key = take(&other).last().unwrap().1;
+    assert!(new_key != old_key);
+    assert_eq!(take(&own), [(Inactive, self_key, new_key)]);
+
+    fx.lose = nothing();
+    fx.retransmit();
+    let acked = take(&own);
+    assert_eq!(acked.len(), 1);
+    let (state, next_key, peer_key) = acked[0];
+    assert_eq!(state, Active);
+    assert!(next_key != self_key && peer_key == new_key);
+    assert_eq!(fx.states(), (Active, Active));
 }
 
 /// An inactive server reports no stats, so three keepalives degrade the client.
