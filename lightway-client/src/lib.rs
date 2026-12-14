@@ -15,7 +15,7 @@ pub mod mobile;
 uniffi::setup_scaffolding!();
 
 use anyhow::{Context, Result, anyhow};
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use bytesize::ByteSize;
 use futures::{FutureExt, future::BoxFuture, stream::FuturesUnordered};
 #[cfg(linux)]
@@ -491,6 +491,11 @@ pub struct ClientConnectionConfig<EventHandler: 'static + Send + EventCallback> 
     /// Auth parameters to use for connection
     pub auth: AuthMethod,
 
+    /// Application data sent alongside `auth`, if it fits. See
+    /// [`lightway_core::ClientConnectionBuilder::with_auth_application_data`].
+    #[educe(Debug(method(debug_fmt_application_data)))]
+    pub auth_application_data: Option<Bytes>,
+
     /// Content of CA certificate
     #[educe(Debug(ignore))]
     pub cert_content: String,
@@ -536,6 +541,7 @@ impl<EventHandler: 'static + Send + EventCallback> ClientConnectionConfig<EventH
             server_dn: config.server_dn,
             server: server_addr,
             auth,
+            auth_application_data: None,
             cert_content: config.ca_cert.ok_or(anyhow!(
                 "ca_cert missing; ensure Config::take_servers() was called first"
             ))?,
@@ -583,6 +589,16 @@ impl ReloadableClientConfig {
                 .then_some(self.enable_inside_pkt_encoding)
                 .flatten(),
         }
+    }
+}
+
+fn debug_fmt_application_data(
+    data: &Option<Bytes>,
+    f: &mut std::fmt::Formatter,
+) -> Result<(), std::fmt::Error> {
+    match data {
+        Some(data) => write!(f, "<{} bytes>", data.len()),
+        None => write!(f, "None"),
     }
 }
 
@@ -1887,6 +1903,7 @@ pub async fn connect<
         server,
         server_dn,
         auth,
+        auth_application_data,
         cert_content,
         inside_pkt_codec,
         inside_plugins,
@@ -1981,6 +1998,9 @@ pub async fn connect<
         .build()
         .start_connect(outside_io.clone().into_io_send_callback(), outside_mtu)?
         .with_auth(auth)
+        .when_some(auth_application_data, |b, data| {
+            b.with_auth_application_data(data)
+        })
         .with_event_cb(Box::new(event_cb))
         .with_inside_pkt_codec(inside_io_codec)
         .when_some(config.pmtud_base_mtu, |b, mtu| b.with_pmtud_base_mtu(mtu))
@@ -2740,6 +2760,7 @@ mod tests {
                 user: "user".to_string(),
                 password: "password".to_string(),
             },
+            auth_application_data: None,
             cert_content: String::new(),
             inside_plugins: Default::default(),
             outside_plugins: Default::default(),
