@@ -172,12 +172,8 @@ mod tests {
     const MOCK_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 27690);
 
     fn mock_state(tunnel_protocol_version: Option<Version>) -> AuthState<'static> {
-        AuthState {
-            local_addr: &MOCK_ADDR,
-            peer_addr: &MOCK_ADDR,
-            internal_ip: &None,
-            tunnel_protocol_version,
-        }
+        AuthState::new(&MOCK_ADDR, &MOCK_ADDR, &None)
+            .with_tunnel_protocol_version(tunnel_protocol_version)
     }
 
     #[test_case(b"" => panics "No users found in user db")]

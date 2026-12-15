@@ -28,7 +28,7 @@ const MAX_PENDING_PACKETS: usize = 64;
 
 /// Largest UDP payload of one outside packet on a path with `outside_mtu`.
 pub(crate) const fn max_udp_payload(outside_mtu: usize) -> usize {
-    outside_mtu - IPV4_HEADER_SIZE - UDP_HEADER_SIZE
+    outside_mtu.saturating_sub(IPV4_HEADER_SIZE + UDP_HEADER_SIZE)
 }
 
 /// Per-connection UDP GSO coalescing buffer + batch state.
@@ -693,6 +693,16 @@ mod tests {
         sync::{Arc, Mutex},
     };
     use test_case::test_case;
+
+    #[test_case(crate::MIN_OUTSIDE_MTU => (40, 0); "minimum outside mtu")]
+    #[test_case(80 => (52, 0); "below dtls overhead")]
+    #[test_case(1500 => (1472, 1419); "ethernet")]
+    fn mtu_helpers_do_not_underflow(outside_mtu: usize) -> (usize, usize) {
+        (
+            max_udp_payload(outside_mtu),
+            crate::transport::tls::max_dtls_mtu(outside_mtu),
+        )
+    }
 
     struct OneshotFakePlugin(Mutex<Option<PluginResult>>);
 

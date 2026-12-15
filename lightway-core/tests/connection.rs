@@ -71,6 +71,8 @@ async fn run_test<S: TestSock>(
                     enable_expresslane,
                     use_versioned_token,
                     root_ca: pki.root_ca(),
+                    outside_mtu: MAX_OUTSIDE_MTU,
+                    auth_application_data: None,
                 },
             )
         )
@@ -444,6 +446,8 @@ async fn test_server_dn(server_dn: Option<&str>) {
                     enable_expresslane: false,
                     use_versioned_token: false,
                     root_ca: pki.root_ca(),
+                    outside_mtu: MAX_OUTSIDE_MTU,
+                    auth_application_data: None,
                 },
             )
         )
@@ -2302,4 +2306,72 @@ fn a_dtls_transport_keeps_room_for_the_wire_header() {
         transport.max_frame_payload(),
         MAX_OUTSIDE_MTU - 20 - 8 - 16 - 37
     );
+}
+
+/// Over real DTLS at a small outside MTU, auth application data is sent
+/// when the auth request fills the largest record exactly, and dropped
+/// (with a plain auth request instead) when it is one byte larger. The
+/// client reaches Online either way.
+///
+/// At an outside MTU of 1100 the largest frame is 1019 bytes; a versioned
+/// "LET ME IN" token with 1000 bytes of data is a 1019-byte frame.
+#[test_case(1100, 1000 => true; "fills the record exactly")]
+#[test_case(1100, 1001 => false; "one byte over falls back")]
+#[test_case(MAX_OUTSIDE_MTU, 1001 => true; "fits at the largest mtu")]
+#[tokio::test]
+async fn auth_application_data_fits_one_dtls_record(outside_mtu: usize, len: usize) -> bool {
+    let (client_sock, server_sock) = UnixDatagram::pair().expect("UnixDatagram");
+    let server_sock = Arc::new(TestDatagramSock(server_sock));
+    let client_sock = Arc::new(TestDatagramSock(client_sock));
+
+    let (auth, last_method) = TestAuth::new();
+    let application_data = auth.last_application_data();
+    let pki = TestPki::get_valid(2, RsaKeySize::_2048);
+    let pqc = PQCrypto {
+        server_pqc: false,
+        keyshare: None,
+    };
+
+    let test = async move {
+        let (cert, key) = pki.server_secrets();
+        tokio::join!(
+            server(
+                server_sock,
+                TestServerConfig {
+                    auth,
+                    pqc,
+                    expresslane: None,
+                    conn_out: None,
+                    metrics: None,
+                    expresslane_cb: None,
+                    cert,
+                    key,
+                },
+            ),
+            client(
+                client_sock,
+                TestClientConfig {
+                    cipher: None,
+                    pqc,
+                    server_dn: None,
+                    enable_codec: false,
+                    enable_expresslane: false,
+                    use_versioned_token: true,
+                    root_ca: pki.root_ca(),
+                    outside_mtu,
+                    auth_application_data: Some(vec![7u8; len].into()),
+                },
+            )
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_millis(get_test_timeout()), test)
+        .await
+        .expect("Timed out");
+
+    assert!(last_method.lock().unwrap().is_some(), "server saw an auth");
+    let data = application_data.lock().unwrap().clone();
+    if let Some(data) = &data {
+        assert_eq!(data, &vec![7u8; len]);
+    }
+    data.is_some()
 }
