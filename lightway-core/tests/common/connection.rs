@@ -443,6 +443,7 @@ pub struct TestClientConfig<'a> {
     pub enable_expresslane: bool,
     pub use_versioned_token: bool,
     pub root_ca: RootCertificate<'a>,
+    pub outside_mtu: usize,
 }
 
 pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
@@ -454,6 +455,7 @@ pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
         enable_expresslane,
         use_versioned_token,
         root_ca: ca_cert,
+        outside_mtu,
     } = config;
 
     let (tun, mut inside_rx) = ChannelTun::new();
@@ -493,7 +495,7 @@ pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
 
     let client = client
         .build()
-        .start_connect(sock.clone().into_io_send_callback(), MAX_OUTSIDE_MTU)
+        .start_connect(sock.clone().into_io_send_callback(), outside_mtu)
         .unwrap()
         .when(use_versioned_token, |b| {
             b.with_auth_versioned_token("LET ME IN", Version::MAXIMUM)

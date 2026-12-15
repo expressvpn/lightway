@@ -599,6 +599,7 @@ mod test_frame_kind {
     #[test_case(FrameKind::EncodedDataFrag => 17)]
     #[test_case(FrameKind::EncodingRequest => 18)]
     #[test_case(FrameKind::EncodingResponse => 19)]
+    #[test_case(FrameKind::ExpresslaneConfig => 20)]
     fn into_primitive(ty: FrameKind) -> u8 {
         ty.into()
     }

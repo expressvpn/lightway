@@ -71,6 +71,7 @@ async fn run_test<S: TestSock>(
                     enable_expresslane,
                     use_versioned_token,
                     root_ca: pki.root_ca(),
+                    outside_mtu: MAX_OUTSIDE_MTU,
                 },
             )
         )
@@ -444,6 +445,7 @@ async fn test_server_dn(server_dn: Option<&str>) {
                     enable_expresslane: false,
                     use_versioned_token: false,
                     root_ca: pki.root_ca(),
+                    outside_mtu: MAX_OUTSIDE_MTU,
                 },
             )
         )

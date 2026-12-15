@@ -411,18 +411,25 @@ mod tests {
     }
 
     fn pair(caps: TransportCaps) -> Pair {
-        pair_with(caps, None, 0, Vec::new())
+        pair_with(caps, PairOptions::default())
     }
 
-    /// `codecs` are the client and the server codecs. The first
-    /// `blocked_sends` client sends block. The first server handshakes
-    /// return `server_handshakes`.
-    fn pair_with(
-        caps: TransportCaps,
+    #[derive(Default)]
+    struct PairOptions {
+        /// The client and the server codecs.
         codecs: Option<(Arc<BlackHole>, Arc<BlackHole>)>,
+        /// The first `blocked_sends` client sends block.
         blocked_sends: usize,
+        /// What the first server handshakes return.
         server_handshakes: Vec<PollResult<()>>,
-    ) -> Pair {
+    }
+
+    fn pair_with(caps: TransportCaps, opts: PairOptions) -> Pair {
+        let PairOptions {
+            codecs,
+            blocked_sends,
+            server_handshakes,
+        } = opts;
         let (client_io, server_io) = MockOutsideIo::pair();
         client_io.block_sends(blocked_sends);
         let client_tun = Arc::new(Tun::default());
@@ -568,7 +575,14 @@ mod tests {
             Arc::new(BlackHole(AtomicBool::new(false))),
             Arc::new(BlackHole(AtomicBool::new(false))),
         );
-        let mut p = pair_with(LOSSY, Some(codecs), 0, Vec::new()).pump_to_online();
+        let mut p = pair_with(
+            LOSSY,
+            PairOptions {
+                codecs: Some(codecs),
+                ..Default::default()
+            },
+        )
+        .pump_to_online();
 
         p.client.set_encoding(true).unwrap();
         p.pump();
@@ -625,7 +639,13 @@ mod tests {
             Ok(Poll::Pending),
             Err(TransportError::new(false, "bad handshake packet")),
         ];
-        let mut p = pair_with(LOSSY, None, 0, handshakes);
+        let mut p = pair_with(
+            LOSSY,
+            PairOptions {
+                server_handshakes: handshakes,
+                ..Default::default()
+            },
+        );
         let mut bad = BytesMut::from(&[0xEE, 1, 2, 3][..]);
         let err = p
             .server
@@ -663,7 +683,13 @@ mod tests {
 
     #[test]
     fn control_frames_queue_behind_a_blocked_stream() {
-        let mut p = pair_with(RELIABLE, None, 1, Vec::new());
+        let mut p = pair_with(
+            RELIABLE,
+            PairOptions {
+                blocked_sends: 1,
+                ..Default::default()
+            },
+        );
         let server_inbox = p.server_io.inbox();
         assert!(
             server_inbox.lock().unwrap().is_empty(),
@@ -679,7 +705,13 @@ mod tests {
 
     #[test]
     fn a_blocked_lossy_packet_is_dropped() {
-        let mut p = pair_with(LOSSY, None, 1, Vec::new());
+        let mut p = pair_with(
+            LOSSY,
+            PairOptions {
+                blocked_sends: 1,
+                ..Default::default()
+            },
+        );
         let server_inbox = p.server_io.inbox();
         assert!(server_inbox.lock().unwrap().is_empty());
 

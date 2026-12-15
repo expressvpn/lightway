@@ -52,6 +52,7 @@ async fn handshake(pki: &'static TestPki) -> Result<(), String> {
                     enable_expresslane: false,
                     use_versioned_token: false,
                     root_ca: pki.root_ca(),
+                    outside_mtu: lightway_core::MAX_OUTSIDE_MTU,
                 },
             )
         )
