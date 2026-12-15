@@ -30,6 +30,20 @@ pub struct ConnectionState {
     pub(crate) conn: std::cell::OnceCell<Weak<Connection>>,
 }
 
+#[cfg(test)]
+impl ConnectionState {
+    /// A state with `addr` as both local and peer address, and no connection.
+    pub(crate) fn for_test(addr: SocketAddr) -> Self {
+        Self {
+            ticker: ConnectionTicker::new().0,
+            local_addr: addr,
+            peer_addr: addr,
+            internal_ip: None,
+            conn: Default::default(),
+        }
+    }
+}
+
 impl ConnectionTickerState for ConnectionState {
     fn connection_ticker(&self) -> &ConnectionTicker {
         &self.ticker
