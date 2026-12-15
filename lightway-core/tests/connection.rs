@@ -958,6 +958,20 @@ async fn expresslane_health_probe(
     client_metrics: Option<Arc<dyn ExpresslaneMetrics + Send + Sync>>,
     server_metrics: Option<ExpresslaneMetricsType>,
 ) -> (ExpresslaneState, Option<usize>, usize, ExpresslaneState) {
+    expresslane_health_probe_with(client_metrics, server_metrics, None, |server| {
+        server.expresslane_state()
+    })
+    .await
+}
+
+/// [`expresslane_health_probe`] with a server expresslane callback, and
+/// `inspect_server` run on the server connection before the client leaves.
+async fn expresslane_health_probe_with<R>(
+    client_metrics: Option<Arc<dyn ExpresslaneMetrics + Send + Sync>>,
+    server_metrics: Option<ExpresslaneMetricsType>,
+    server_cb: Option<ExpresslaneCbType<ConnectionTicker>>,
+    inspect_server: impl FnOnce(&mut lightway_core::Connection<ConnectionTicker>) -> R,
+) -> (ExpresslaneState, Option<usize>, usize, R) {
     // Comfortably above MIN_PACKETS_FOR_LOSS_CHECK (10) so a bad window is
     // unambiguous; WINDOWS above EXPRESSLANE_MISSING_STATS_LIMIT (3) so
     // "degrades at the limit, not before" is observable.
@@ -1002,7 +1016,7 @@ async fn expresslane_health_probe(
             expresslane: Some(DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL),
             conn_out: Some(server_conn_tx),
             metrics: server_metrics,
-            expresslane_cb: None,
+            expresslane_cb: server_cb,
             cert,
             key,
         },
@@ -1135,10 +1149,10 @@ async fn expresslane_health_probe(
         }
 
         let server_conn = server_conn_rx.await.expect("server connection");
-        let server_state = server_conn.lock().unwrap().expresslane_state();
+        let server_out = inspect_server(&mut server_conn.lock().unwrap());
 
         conn.lock().unwrap().disconnect().unwrap();
-        (el_state, degraded_at, reflected, server_state)
+        (el_state, degraded_at, reflected, server_out)
     };
 
     // Emulated targets requires much more time to run this,
@@ -1262,6 +1276,50 @@ async fn server_follows_client_degrade() {
 
     assert_eq!(state, ExpresslaneState::Degraded);
     assert_eq!(server_state, ExpresslaneState::Degraded);
+}
+
+#[test_case(None, ExpresslaneState::Active; "active")]
+#[test_case(Some(Arc::new(AlwaysZeroStats)), ExpresslaneState::Degraded; "degraded")]
+#[tokio::test]
+async fn roam_publishes_expresslane_keys_with_the_state(
+    client_metrics: Option<Arc<dyn ExpresslaneMetrics + Send + Sync>>,
+    expected_state: ExpresslaneState,
+) {
+    if skip_without_expresslane() {
+        return;
+    }
+
+    struct Publishes(Mutex<Vec<ExpresslaneState>>);
+    impl<T> ExpresslaneCb<T> for Publishes {
+        fn update(&self, _sid: SessionId, data: ExpresslaneCbData, _s: &T) {
+            self.0.lock().unwrap().push(data.state);
+        }
+    }
+
+    let publishes = Arc::new(Publishes(Default::default()));
+    let seen = publishes.clone();
+    let (state, _degraded_at, _reflected, (server_state, before, after)) =
+        expresslane_health_probe_with(client_metrics, None, Some(publishes), move |server| {
+            let before = seen.0.lock().unwrap().clone();
+            let roamed: std::net::SocketAddr = "192.0.2.1:4000".parse().unwrap();
+            assert_ne!(server.peer_addr(), roamed);
+            server.set_peer_addr(roamed);
+            let after = seen.0.lock().unwrap()[before.len()..].to_vec();
+            (server.expresslane_state(), before, after)
+        })
+        .await;
+
+    assert_eq!(state, expected_state);
+    assert_eq!(server_state, expected_state);
+    assert_eq!(before.last(), Some(&expected_state));
+    let active = before.iter().filter(|s| **s == ExpresslaneState::Active);
+    assert_eq!(active.count(), 1);
+    let degraded = before.iter().filter(|s| **s == ExpresslaneState::Degraded);
+    assert_eq!(
+        degraded.count(),
+        usize::from(expected_state == ExpresslaneState::Degraded)
+    );
+    assert_eq!(after, [expected_state]);
 }
 
 /// A server with expresslane disabled must not take up a client's

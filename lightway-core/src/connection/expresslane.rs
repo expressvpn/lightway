@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::wire::{ExpresslaneData, ExpresslaneKey, ExpresslaneVersion};
 use crate::{Event, SessionId};
 
-/// Data published when expresslane keys are updated.
+/// Data published when the expresslane keys or state change.
 #[derive(Debug)]
 pub struct ExpresslaneCbData {
     /// Self key
@@ -16,6 +16,9 @@ pub struct ExpresslaneCbData {
     pub peer_sockaddr: SocketAddr,
     /// Negotiated expresslane wire version
     pub version: ExpresslaneVersion,
+    /// Expresslane state. A consumer may hold the keys in any state, but
+    /// must send only while this is [`ExpresslaneState::Active`].
+    pub state: ExpresslaneState,
 }
 
 /// Callback trait for expresslane key updates.
@@ -29,7 +32,8 @@ pub struct ExpresslaneCbData {
 /// must not call back into the connection. Hand slow work to another
 /// thread.
 pub trait ExpresslaneCb<AppState> {
-    /// Called when expresslane keys are updated for a session.
+    /// Called when the expresslane keys, state, peer address or, on a
+    /// client, session id change.
     fn update(&self, session_id: SessionId, data: ExpresslaneCbData, state: &AppState);
 
     /// Called for each [`Event`] the connection raises, with the session id

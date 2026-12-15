@@ -904,7 +904,7 @@ impl<AppState: Send> Connection<AppState> {
     pub fn set_peer_addr(&mut self, addr: SocketAddr) -> SocketAddr {
         let old = self.encapsulation.set_peer_addr(addr);
         if old != addr {
-            self.publish_expresslane_key();
+            self.publish_expresslane();
         }
         old
     }
@@ -1748,7 +1748,7 @@ impl<AppState: Send> Connection<AppState> {
             Client { .. } => {
                 self.session_id = session_id;
                 self.encapsulation.set_session_id(session_id);
-                self.publish_expresslane_key();
+                self.publish_expresslane();
             }
             Server {
                 ref mut pending_session_id,
@@ -2227,12 +2227,13 @@ impl<AppState: Send> Connection<AppState> {
             && self.expresslane.data.has_valid_keys()
     }
 
-    /// Set the expresslane state and emit the event if the state has changed.
+    /// Set the expresslane state; if it changed, publish it and emit the event.
     fn set_expresslane_state(&mut self, new_state: ExpresslaneState) {
         if self.expresslane.state == new_state {
             return;
         }
         self.expresslane.state = new_state;
+        self.publish_expresslane();
         self.event(Event::ExpresslaneStateChanged(new_state));
     }
 
@@ -2296,18 +2297,10 @@ impl<AppState: Send> Connection<AppState> {
                 // Peer acknowledged, can update local key now
                 self.expresslane.data.promote_self_key();
                 debug!("Updating expresslane self keys");
-                self.publish_expresslane_key();
                 self.expresslane.retransmit_count = 0;
                 self.expresslane.resolved_config_counter = config.counter;
-                // Self key updated, check if expresslane is now ready.
-                // Don't re-activate if we're degraded — the degradation
-                // config ACK uses an INVALID key which must not be used
-                // for data packets.
-                if !matches!(self.expresslane.state, ExpresslaneState::Degraded)
-                    && self.expresslane.data.has_valid_keys()
-                {
-                    self.set_expresslane_state(ExpresslaneState::Active);
-                }
+                // Self key updated, expresslane may now be ready.
+                self.expresslane_key_changed();
             }
             return Ok(());
         }
@@ -2331,10 +2324,7 @@ impl<AppState: Send> Connection<AppState> {
             debug!("Peer has updated expresslane key");
             self.expresslane.data.update_peer_key(config.key)?;
             debug!("Updating expresslane peer keys");
-            self.publish_expresslane_key();
-            if self.expresslane.data.has_valid_keys() {
-                self.set_expresslane_state(ExpresslaneState::Active);
-            }
+            self.expresslane_key_changed();
         } else if config.key.is_invalid() {
             // Degrade notice from `set_expresslane_degraded`. A failed key
             // update also sends enabled=false, but with a random key.
@@ -2491,8 +2481,27 @@ impl<AppState: Send> Connection<AppState> {
         );
     }
 
-    fn publish_expresslane_key(&self) {
+    /// A key changed: publish it, as Active if both keys are now valid.
+    fn expresslane_key_changed(&mut self) {
+        // Degraded is terminal: no key makes it active again.
+        if self.expresslane.data.has_valid_keys()
+            && !matches!(
+                self.expresslane.state,
+                ExpresslaneState::Active | ExpresslaneState::Degraded
+            )
+        {
+            self.set_expresslane_state(ExpresslaneState::Active);
+        } else {
+            self.publish_expresslane();
+        }
+    }
+
+    /// Hand the current keys and state to the consumer.
+    fn publish_expresslane(&self) {
         if matches!(self.state, State::Disconnecting | State::Disconnected) {
+            return;
+        }
+        if matches!(self.expresslane.state, ExpresslaneState::Disabled) {
             return;
         }
         if let Some(xp_config_cb) = &self.expresslane.cb {
@@ -2503,6 +2512,7 @@ impl<AppState: Send> Connection<AppState> {
                 peer_key,
                 peer_sockaddr: self.peer_addr(),
                 version: self.expresslane.data.version(),
+                state: self.expresslane.state,
             };
             xp_config_cb.update(self.session_id, data, &self.app_state);
         }
