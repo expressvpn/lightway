@@ -7,62 +7,38 @@ use bytes::BytesMut;
 use super::backend::{Backend, Context, ContextBuilder, Session, SessionOptions, TlsPoll};
 use super::io_adapter::TlsIOAdapter;
 use super::{
-    TLS_TICK_DTLS13_QUICK_TIMEOUT_DIVISOR, TLS_TICK_INTERVAL_DIVISOR, TlsFactoryError, record_size,
+    ServerTransportFactory, TLS_TICK_DTLS13_QUICK_TIMEOUT_DIVISOR, TLS_TICK_INTERVAL_DIVISOR,
+    TlsClientFactoryBuilder, TlsFactoryError, record_size,
 };
 use crate::transport::{
     ClientTransportArgs, ClientTransportFactory, Delivery, Poll, PollResult, Transport,
     TransportArgs, TransportCaps, TransportError,
 };
-use crate::{
-    Cipher, ConnectionType, MAX_DTLS_HEADER_SIZE, ProtocolVersion, RootCertificate, Secret,
-};
-
-pub(crate) struct ClientFactoryBuilder<B: Backend> {
-    tls_ctx: B::ContextBuilder,
-    connection_type: ConnectionType,
-}
-
-impl<B: Backend> ClientFactoryBuilder<B> {
-    pub(crate) fn new(
-        connection_type: ConnectionType,
-        root_ca: RootCertificate,
-    ) -> Result<Self, TlsFactoryError> {
-        let tls_ctx = B::ContextBuilder::new_client(connection_type)?
-            .with_root_certificate(root_ca)?
-            .with_cipher(Cipher::default(), connection_type)?;
-        Ok(Self {
-            tls_ctx,
-            connection_type,
-        })
-    }
-
-    pub(crate) fn with_cipher(self, cipher: Cipher) -> Result<Self, TlsFactoryError> {
-        let tls_ctx = self.tls_ctx.with_cipher(cipher, self.connection_type)?;
-        Ok(Self { tls_ctx, ..self })
-    }
-
-    pub(crate) fn enable_pq_crypto(self) -> Result<Self, TlsFactoryError> {
-        let tls_ctx = self.tls_ctx.enable_pq_crypto()?;
-        Ok(Self { tls_ctx, ..self })
-    }
-
-    #[cfg(feature = "debug")]
-    pub(crate) fn with_key_logger(self, keylog: crate::tls::Tls13SecretCallbacksArg) -> Self {
-        let tls_ctx = self.tls_ctx.with_key_logger(keylog);
-        Self { tls_ctx, ..self }
-    }
-
-    pub(crate) fn build(self) -> ClientFactory<B> {
-        ClientFactory {
-            tls_ctx: self.tls_ctx.build(),
-            connection_type: self.connection_type,
-        }
-    }
-}
+use crate::{ConnectionType, MAX_DTLS_HEADER_SIZE, ProtocolVersion, Secret};
 
 pub(crate) struct ClientFactory<B: Backend> {
     tls_ctx: B::Context,
     connection_type: ConnectionType,
+}
+
+impl<B: Backend> ClientFactory<B> {
+    pub(crate) fn new(settings: TlsClientFactoryBuilder) -> Result<Self, TlsFactoryError> {
+        let connection_type = settings.connection_type;
+        let mut tls_ctx = B::ContextBuilder::new_client(connection_type)?
+            .with_root_certificate(settings.root_ca)?
+            .with_cipher(settings.cipher, connection_type)?;
+        if settings.pqc {
+            tls_ctx = tls_ctx.enable_pq_crypto()?;
+        }
+        #[cfg(feature = "debug")]
+        if let Some(key_logger) = settings.key_logger {
+            tls_ctx = tls_ctx.with_key_logger(key_logger);
+        }
+        Ok(Self {
+            tls_ctx: tls_ctx.build(),
+            connection_type,
+        })
+    }
 }
 
 impl<B: Backend> ClientTransportFactory for ClientFactory<B> {
@@ -122,8 +98,10 @@ impl<B: Backend> ServerFactory<B> {
             connection_type,
         })
     }
+}
 
-    pub(crate) fn accept(&self, args: TransportArgs) -> Result<Box<dyn Transport>, TransportError> {
+impl<B: Backend> ServerTransportFactory for ServerFactory<B> {
+    fn accept(&self, args: TransportArgs) -> Result<Box<dyn Transport>, TransportError> {
         let connection_type = self.connection_type;
         let options = SessionOptions {
             dtls_mtu: connection_type

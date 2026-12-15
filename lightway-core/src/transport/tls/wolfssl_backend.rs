@@ -9,6 +9,8 @@ use crate::{Cipher, ConnectionType, KeyShare, RootCertificate, Secret};
 pub(crate) struct Wolfssl;
 
 impl backend::Backend for Wolfssl {
+    const DEFAULT_KEY_SHARE: KeyShare = KeyShare::P521MLKEM1024;
+
     type ContextBuilder = ContextBuilder;
     type Context = Context;
     type Session = wolfssl::Session<TlsIOAdapter>;

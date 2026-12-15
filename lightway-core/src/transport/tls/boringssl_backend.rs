@@ -9,6 +9,8 @@ use crate::{Cipher, ConnectionType, KeyShare, RootCertificate, Secret};
 pub(crate) struct Boringssl;
 
 impl backend::Backend for Boringssl {
+    const DEFAULT_KEY_SHARE: KeyShare = KeyShare::X25519MLKEM768;
+
     type ContextBuilder = boringssl::ContextBuilder;
     type Context = boringssl::Context;
     type Session = boringssl::Session<TlsIOAdapter>;
@@ -161,21 +163,20 @@ fn curve_group(key_share: KeyShare) -> Option<boringssl::CurveGroup> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::generic::ClientFactoryBuilder;
-    use super::Boringssl;
     use crate::transport::{
         ClientKeyShare, ClientTransportArgs, ClientTransportFactory, TransportArgs,
     };
-    use crate::{ConnectionType, KeyShare, RootCertificate};
+    use crate::{ConnectionType, KeyShare, RootCertificate, TlsBackend, TlsClientFactory};
 
     #[test]
     fn connect_rejects_p521mlkem1024_key_share() {
-        let factory = ClientFactoryBuilder::<Boringssl>::new(
+        let factory = TlsClientFactory::builder(
+            TlsBackend::Boringssl,
             ConnectionType::Datagram,
             RootCertificate::PemBuffer(include_bytes!("../../../../tests/certs/ca.crt")),
         )
-        .unwrap()
-        .build();
+        .build()
+        .unwrap();
         let client = ClientTransportArgs {
             domain_name: None,
             sni: None,

@@ -53,7 +53,7 @@ use crate::route_manager::{RepinState, RouteManager, RouteMode, RouteUpdater};
 use lightway_core::MAX_IO_BATCH_SIZE;
 pub use lightway_core::{
     AuthMethod, DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL, MAX_INSIDE_MTU, MAX_OUTSIDE_MTU,
-    PluginFactoryError, PluginFactoryList, RootCertificate, Version,
+    PluginFactoryError, PluginFactoryList, RootCertificate, TlsBackend, Version,
 };
 #[cfg(feature = "debug")]
 // re-export so client app does not need to depend on lightway-core
@@ -1900,15 +1900,16 @@ fn tls_client_factory<ExtAppState: Send + Sync>(
     }
 
     let transport = TlsClientFactory::builder(
+        TlsBackend::default(),
         connection_type,
         RootCertificate::PemBuffer(cert_content.as_bytes()),
-    )?
-    .with_cipher(cipher.into())?
+    )
+    .with_cipher(cipher.into())
     // Ensures any per-connection PQ key share is also offered in the TLS
     // context's (SSL_CTX) supported_groups. On BoringSSL, enable_pq_crypto
     // sets the SSL_CTX supported groups to the PQ list. On wolfSSL it does
     // nothing, because wolfSSL configures PQ groups per session.
-    .enable_pq_crypto()?;
+    .enable_pq_crypto();
 
     // Register the TLS key logger once on the factory; core applies it at the
     // correct layer for the active TLS backend (SSL_CTX vs per session).
@@ -1917,7 +1918,7 @@ fn tls_client_factory<ExtAppState: Send + Sync>(
         b.with_key_logger(WiresharkKeyLogger::new(k))
     });
 
-    Ok(Arc::new(transport.build()))
+    Ok(Arc::new(transport.build()?))
 }
 
 #[tracing::instrument(

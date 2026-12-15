@@ -8,10 +8,14 @@ use bytes::{Bytes, BytesMut};
 use super::TlsFactoryError;
 use super::io_adapter::TlsIOAdapter;
 use crate::transport::{ClientKeyShare, TransportError};
-use crate::{Cipher, ConnectionType, ProtocolVersion, RootCertificate, Secret};
+use crate::{Cipher, ConnectionType, KeyShare, ProtocolVersion, RootCertificate, Secret};
 
 /// A TLS backend that the build includes.
 pub(crate) trait Backend: 'static {
+    /// The key share that a client offers when its configuration names
+    /// none.
+    const DEFAULT_KEY_SHARE: KeyShare;
+
     type ContextBuilder: ContextBuilder<Context = Self::Context>;
     type Context: Context<Session = Self::Session>;
     type Session: Session;

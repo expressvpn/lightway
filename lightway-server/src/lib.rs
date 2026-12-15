@@ -30,11 +30,11 @@ use anyhow::{Context, Result, anyhow};
 use bytes::BytesMut;
 use ipnet::Ipv4Net;
 use lightway_app_utils::{PacketCodecFactoryType, TunConfig, connection_ticker_cb};
-use lightway_core::TlsServerFactory;
 use lightway_core::{
     AuthMethod, BuilderPredicates, ConnectionError, ConnectionResult, IOCallbackResult,
     InsideIpConfig, MAX_IO_BATCH_SIZE, Secret, ServerContextBuilder, ipv4_update_destination,
 };
+use lightway_core::{TlsBackend, TlsServerFactory};
 use pnet_packet::ipv4::Ipv4Packet;
 use std::{
     collections::HashMap,
@@ -601,6 +601,7 @@ pub async fn server<SA: for<'a> ServerAuth<AuthState<'a>> + Sync + Send + 'stati
 
     let tls_factory = |connection_type| -> Result<TlsServerFactory> {
         Ok(TlsServerFactory::new(
+            TlsBackend::default(),
             connection_type,
             server_cert,
             server_key,

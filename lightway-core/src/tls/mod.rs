@@ -1,10 +1,8 @@
-//! TLS types that do not depend on the TLS backend.
-
-#[cfg(all(wolfssl, boringssl))]
-compile_error!("features `wolfssl` and `boringssl` are mutually exclusive");
+//! TLS types that do not depend on the TLS backend. Each connection uses
+//! one [`TlsBackend`] that the build includes.
 
 #[cfg(not(any(wolfssl, boringssl)))]
-compile_error!("one of the `wolfssl` or `boringssl` features must be enabled");
+compile_error!("enable the `wolfssl` feature, the `boringssl` feature, or both");
 
 use std::path::Path;
 
@@ -15,6 +13,19 @@ pub use wolfssl;
 /// The BoringSSL crate, for applications that run TLS of their own.
 #[cfg(boringssl)]
 pub use boringssl;
+
+/// A TLS backend that the build includes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TlsBackend {
+    /// wolfSSL
+    #[cfg(wolfssl)]
+    #[default]
+    Wolfssl,
+    /// BoringSSL
+    #[cfg(boringssl)]
+    #[cfg_attr(not(wolfssl), default)]
+    Boringssl,
+}
 
 /// Get version string for the TLS backends that the build includes.
 ///

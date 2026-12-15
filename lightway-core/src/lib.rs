@@ -26,7 +26,7 @@ mod version;
 mod wire;
 
 // Reexport TLS types
-pub use tls::{IOCallbackResult, ProtocolVersion, RootCertificate, Secret};
+pub use tls::{IOCallbackResult, ProtocolVersion, RootCertificate, Secret, TlsBackend};
 
 // Reexport our own types
 pub use builder_predicates::BuilderPredicates;

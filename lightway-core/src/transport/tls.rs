@@ -1,5 +1,5 @@
 //! TLS over a stream, or DTLS over datagrams, through the
-//! backend selected at build time.
+//! [`TlsBackend`] that a factory selects.
 
 mod backend;
 #[cfg(boringssl)]
@@ -12,12 +12,37 @@ mod wolfssl_backend;
 use super::{
     ClientTransportArgs, ClientTransportFactory, Transport, TransportArgs, TransportError,
 };
-use crate::{BuilderPredicates, Cipher, ConnectionType, RootCertificate, Secret};
+use crate::{
+    BuilderPredicates, Cipher, ConnectionType, KeyShare, RootCertificate, Secret, TlsBackend,
+};
+use backend::Backend;
 
-#[cfg(wolfssl)]
-type Selected = wolfssl_backend::Wolfssl;
-#[cfg(boringssl)]
-type Selected = boringssl_backend::Boringssl;
+/// Evaluates `$body` with `$B` as the [`Backend`] of `$backend`. This is
+/// the one place that lists the backends.
+macro_rules! with_backend {
+    ($backend:expr, $B:ident => $body:expr) => {
+        match $backend {
+            #[cfg(wolfssl)]
+            TlsBackend::Wolfssl => {
+                type $B = wolfssl_backend::Wolfssl;
+                $body
+            }
+            #[cfg(boringssl)]
+            TlsBackend::Boringssl => {
+                type $B = boringssl_backend::Boringssl;
+                $body
+            }
+        }
+    };
+}
+
+impl TlsBackend {
+    /// The key share that a client offers when its configuration names
+    /// none.
+    pub fn default_key_share(self) -> KeyShare {
+        with_backend!(self, B => B::DEFAULT_KEY_SHARE)
+    }
+}
 
 /// An error while building a TLS factory.
 #[derive(Debug, thiserror::Error)]
@@ -31,18 +56,27 @@ pub enum TlsFactoryError {
     Tls(Box<dyn std::error::Error + Send + Sync>),
 }
 
-/// Builds [`TlsClientFactory`].
-pub struct TlsClientFactoryBuilder(generic::ClientFactoryBuilder<Selected>);
+/// Builds [`TlsClientFactory`]. It keeps the settings, and [`Self::build`]
+/// gives them to the backend.
+pub struct TlsClientFactoryBuilder<'a> {
+    backend: TlsBackend,
+    connection_type: ConnectionType,
+    root_ca: RootCertificate<'a>,
+    cipher: Cipher,
+    pqc: bool,
+    #[cfg(feature = "debug")]
+    key_logger: Option<crate::tls::Tls13SecretCallbacksArg>,
+}
 
-impl TlsClientFactoryBuilder {
+impl TlsClientFactoryBuilder<'_> {
     /// Sets the cipher which should be used for Lightway connection.
     /// See [`Cipher`].
     ///
-    /// BoringSSL does not support restricting the cipher suites for TLS 1.3
-    /// or DTLS 1.3, so with the `boringssl` backend this does nothing and
-    /// BoringSSL picks the cipher based on AES hardware support.
-    pub fn with_cipher(self, cipher: Cipher) -> Result<Self, TlsFactoryError> {
-        Ok(Self(self.0.with_cipher(cipher)?))
+    /// BoringSSL cannot restrict the cipher suites of TLS 1.3 or DTLS 1.3.
+    /// On BoringSSL this does nothing, and BoringSSL picks the cipher from
+    /// the AES hardware support.
+    pub fn with_cipher(self, cipher: Cipher) -> Self {
+        Self { cipher, ..self }
     }
 
     /// Enable post-quantum cryptography by configuring PQC curve groups.
@@ -50,43 +84,55 @@ impl TlsClientFactoryBuilder {
     /// On BoringSSL this sets the context's supported_groups to the PQ list
     /// so a per-connection PQ key share can be offered. On wolfSSL it is a
     /// no-op: PQ groups are configured per session instead.
-    pub fn enable_pq_crypto(self) -> Result<Self, TlsFactoryError> {
-        Ok(Self(self.0.enable_pq_crypto()?))
+    pub fn enable_pq_crypto(self) -> Self {
+        Self { pqc: true, ..self }
     }
 
     /// Register a TLS key logger.
     ///
     /// BoringSSL exposes keylog only at the SSL_CTX level, so the callback is
-    /// set on the context here. wolfSSL logs per session, so the callback is
-    /// stored and applied to each session the factory creates.
+    /// set on the context. wolfSSL logs per session, so the callback is
+    /// applied to each session the factory creates.
     #[cfg(feature = "debug")]
     pub fn with_key_logger(self, keylog: crate::tls::Tls13SecretCallbacksArg) -> Self {
-        Self(self.0.with_key_logger(keylog))
+        Self {
+            key_logger: Some(keylog),
+            ..self
+        }
     }
 
     /// Finalize the builder.
-    pub fn build(self) -> TlsClientFactory {
-        TlsClientFactory(self.0.build())
+    pub fn build(self) -> Result<TlsClientFactory, TlsFactoryError> {
+        Ok(TlsClientFactory(with_backend!(self.backend, B => {
+            Box::new(generic::ClientFactory::<B>::new(self)?)
+        })))
     }
 }
 
-impl BuilderPredicates for TlsClientFactoryBuilder {
+impl BuilderPredicates for TlsClientFactoryBuilder<'_> {
     type Error = TlsFactoryError;
 }
 
 /// Builds a TLS or DTLS transport for each client connection.
-pub struct TlsClientFactory(generic::ClientFactory<Selected>);
+pub struct TlsClientFactory(Box<dyn ClientTransportFactory>);
 
 impl TlsClientFactory {
-    /// Start building a factory that verifies the server against `root_ca`.
+    /// Start building a factory on `backend` that verifies the server
+    /// against `root_ca`.
     pub fn builder(
+        backend: TlsBackend,
         connection_type: ConnectionType,
-        root_ca: RootCertificate,
-    ) -> Result<TlsClientFactoryBuilder, TlsFactoryError> {
-        Ok(TlsClientFactoryBuilder(generic::ClientFactoryBuilder::new(
+        root_ca: RootCertificate<'_>,
+    ) -> TlsClientFactoryBuilder<'_> {
+        TlsClientFactoryBuilder {
+            backend,
             connection_type,
             root_ca,
-        )?))
+            cipher: Cipher::default(),
+            pqc: false,
+            #[cfg(feature = "debug")]
+            key_logger: None,
+        }
     }
 }
 
@@ -101,23 +147,31 @@ impl ClientTransportFactory for TlsClientFactory {
 }
 
 /// Builds a TLS or DTLS transport for each accepted server connection.
-pub struct TlsServerFactory(generic::ServerFactory<Selected>);
+pub struct TlsServerFactory(Box<dyn ServerTransportFactory>);
+
+/// The server factory of one backend.
+trait ServerTransportFactory: Send + Sync {
+    fn accept(&self, args: TransportArgs) -> Result<Box<dyn Transport>, TransportError>;
+}
 
 impl TlsServerFactory {
-    /// Build a factory that presents `server_cert`. `pqc` adds the
-    /// post-quantum key exchange groups.
+    /// Build a factory on `backend` that presents `server_cert`. `pqc`
+    /// adds the post-quantum key exchange groups.
     pub fn new(
+        backend: TlsBackend,
         connection_type: ConnectionType,
         server_cert: Secret,
         server_key: Secret,
         pqc: bool,
     ) -> Result<Self, TlsFactoryError> {
-        Ok(Self(generic::ServerFactory::new(
-            connection_type,
-            server_cert,
-            server_key,
-            pqc,
-        )?))
+        Ok(Self(with_backend!(backend, B => {
+            Box::new(generic::ServerFactory::<B>::new(
+                connection_type,
+                server_cert,
+                server_key,
+                pqc,
+            )?)
+        })))
     }
 
     /// Build a transport for one accepted peer.
