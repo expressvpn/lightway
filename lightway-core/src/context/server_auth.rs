@@ -49,6 +49,25 @@ pub trait ServerAuth<T> {
         }
     }
 
+    /// Authorize the connection based on `method` and the
+    /// application data the client sent alongside it, if any.
+    ///
+    /// The connection calls this for every auth request, so it can run
+    /// more than once per connection (resends, or auth requests while
+    /// online). `data` is [`None`] for a plain auth request, or when the
+    /// client sent no application data. Lightway never interprets
+    /// `data`; it is self-reported by the client before authentication
+    /// and must not be trusted for access decisions. The default ignores
+    /// `data` and calls [`Self::authorize`].
+    fn authorize_with_application_data(
+        &self,
+        method: &wire::AuthMethod,
+        _data: Option<&[u8]>,
+        app_state: &mut T,
+    ) -> ServerAuthResult {
+        self.authorize(method, app_state)
+    }
+
     /// Authorize the given `user` with `password`.
     fn authorize_user_password(
         &self,

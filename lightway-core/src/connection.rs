@@ -476,6 +476,9 @@ enum ConnectionMode<AppState> {
     Client {
         /// Authentication info to use
         auth_method: AuthMethod,
+        /// Application data to send with `auth_method`; `None` if unset
+        /// or if the builder found it does not fit.
+        auth_application_data: Option<Bytes>,
         /// Callback to notify about inside ip config
         ip_config_cb: ClientIpConfigArg<AppState>,
     },
@@ -798,10 +801,9 @@ impl<AppState: Send> Connection<AppState> {
             self.drive_pmtud(|pmtud, state| pmtud.online(state))?;
         }
 
-        if matches!(new_state, State::LinkUp)
-            && let ConnectionMode::Client { auth_method, .. } = &self.mode
+        if matches!(new_state, State::LinkUp) && matches!(self.mode, ConnectionMode::Client { .. })
         {
-            self.authenticate(auth_method.clone())?;
+            self.authenticate()?;
         };
         Ok(())
     }
@@ -1000,12 +1002,9 @@ impl<AppState: Send> Connection<AppState> {
                     }
                 ) =>
             {
-                if let ConnectionMode::Client { auth_method, .. } = &self.mode {
-                    self.authenticate(auth_method.clone())?; // Resend authentication request
-                } else {
-                    // Server should never be authenticating.
-                    return Err(ConnectionError::InvalidMode);
-                }
+                // Resend the auth request. A server is never authenticating,
+                // so `authenticate` fails with `InvalidMode` there.
+                self.authenticate()?;
             }
             State::Disconnecting | State::Disconnected => {
                 return Err(ConnectionError::Disconnected);
@@ -1770,11 +1769,28 @@ impl<AppState: Send> Connection<AppState> {
         }
     }
 
-    fn authenticate(&mut self, auth_method: AuthMethod) -> ConnectionResult<()> {
+    fn authenticate(&mut self) -> ConnectionResult<()> {
         assert!(matches!(self.state, State::LinkUp | State::Authenticating));
-        self.set_state(State::Authenticating)?;
 
-        let msg = wire::Frame::AuthRequest(wire::AuthRequest { auth_method });
+        let ConnectionMode::Client {
+            auth_method,
+            auth_application_data,
+            ..
+        } = &self.mode
+        else {
+            return Err(ConnectionError::InvalidMode);
+        };
+
+        let auth_method = auth_method.clone();
+        let msg = match auth_application_data {
+            Some(data) => wire::Frame::AuthRequestWithExtensions(wire::AuthRequestWithExtensions {
+                application_data: Some(data.clone()),
+                auth_method,
+            }),
+            None => wire::Frame::AuthRequest(wire::AuthRequest { auth_method }),
+        };
+
+        self.set_state(State::Authenticating)?;
         self.send_frame_or_queue(msg)
     }
 
@@ -1900,7 +1916,13 @@ impl<AppState: Send> Connection<AppState> {
                 wire::Frame::Ping(ping) => self.handle_ping(ping)?,
                 wire::Frame::Pong(pong) => self.handle_pong(pong)?,
                 wire::Frame::AuthRequest(auth_request) => {
-                    self.handle_auth_request(auth_request)?;
+                    self.handle_auth_request(auth_request.auth_method, None)?;
+                }
+                wire::Frame::AuthRequestWithExtensions(auth_request) => {
+                    self.handle_auth_request(
+                        auth_request.auth_method,
+                        auth_request.application_data,
+                    )?;
                 }
                 wire::Frame::Data(data) => self.handle_outside_data_packet(data, false)?,
                 wire::Frame::DataFrag(frag) => self.handle_outside_data_fragment(frag, false)?,
@@ -2537,7 +2559,11 @@ impl<AppState: Send> Connection<AppState> {
             .map_err(ConnectionError::OutsideIoWriteError)
     }
 
-    fn handle_auth_request(&mut self, auth_request: wire::AuthRequest) -> ConnectionResult<()> {
+    fn handle_auth_request(
+        &mut self,
+        auth_method: AuthMethod,
+        application_data: Option<Bytes>,
+    ) -> ConnectionResult<()> {
         let ConnectionMode::Server {
             auth,
             auth_handle,
@@ -2569,7 +2595,11 @@ impl<AppState: Send> Connection<AppState> {
             return Err(ConnectionError::InvalidInsideIo);
         };
 
-        match auth.authorize(&auth_request.auth_method, &mut self.app_state) {
+        match auth.authorize_with_application_data(
+            &auth_method,
+            application_data.as_deref(),
+            &mut self.app_state,
+        ) {
             ServerAuthResult::Granted {
                 tunnel_protocol_version,
                 handle,
