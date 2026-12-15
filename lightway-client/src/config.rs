@@ -5,7 +5,7 @@ use super::route_manager::RouteMode;
 use bytesize::ByteSize;
 use clap::Parser;
 use lightway_app_utils::args::{
-    Cipher, ConfigFormat, ConnectionType, Duration, KeyShare, LogLevel, NonZeroDuration,
+    Cipher, ConfigFormat, ConnectionType, Duration, KeyShare, LogLevel, NonZeroDuration, TlsBackend,
 };
 use lightway_core::{AuthMethod, MAX_OUTSIDE_MTU, Version};
 use schemars::JsonSchema;
@@ -71,7 +71,7 @@ pub struct Config {
 
     #[patch(attribute(clap(long, value_enum)))]
     #[patch(attribute(doc = r#"Cipher to use for encryption
-    Ignored with the BoringSSL backend, which picks the cipher itself
+    Ignored with BoringSSL, which picks the cipher itself
     Only used if `servers` is empty"#))]
     pub cipher: Cipher,
 
@@ -141,9 +141,15 @@ pub struct Config {
     pub tun_dns_ip: Ipv4Addr,
 
     #[patch(attribute(clap(long, value_enum)))]
-    #[patch(attribute(doc = "Enable Post Quantum Crypto"))]
+    #[patch(attribute(doc = r#"Enable Post Quantum Crypto
+    Default: the default key share of the TLS backend"#))]
     #[schemars(extend("x-cfg" = "desktop"))]
-    pub keyshare: KeyShare,
+    pub keyshare: Option<KeyShare>,
+
+    #[patch(attribute(clap(long, value_enum)))]
+    #[patch(attribute(doc = "TLS backend to use for connections"))]
+    #[schemars(extend("x-cfg" = "desktop"))]
+    pub tls_backend: TlsBackend,
 
     #[patch(attribute(clap(long)))]
     #[patch(attribute(doc = "Interval between keepalives"))]
@@ -578,7 +584,8 @@ impl Default for Config {
             tun_local_ip: Ipv4Addr::new(100, 64, 0, 6),
             tun_peer_ip: Ipv4Addr::new(100, 64, 0, 5),
             tun_dns_ip: Ipv4Addr::new(100, 64, 0, 1),
-            keyshare: KeyShare::default(),
+            keyshare: None,
+            tls_backend: TlsBackend::default(),
             keepalive_interval: NonZeroDuration::from_std_duration(StdDuration::from_secs(10)),
             keepalive_timeout: NonZeroDuration::from_std_duration(StdDuration::from_secs(60)),
             keepalive_continuous: true,

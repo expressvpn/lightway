@@ -220,6 +220,9 @@ pub struct ServerConfig<SA: for<'a> ServerAuth<AuthState<'a>>> {
     /// Enable Post Quantum Crypto
     pub enable_pqc: bool,
 
+    /// TLS backend to use for connections
+    pub tls_backend: TlsBackend,
+
     /// Enable TUN offload (GRO/GSO) for batch packet processing
     #[cfg(target_os = "linux")]
     pub enable_tun_offload: bool,
@@ -321,6 +324,7 @@ impl<SA: for<'a> ServerAuth<AuthState<'a>>> ServerConfig<SA> {
             event_cb: None,
             offload_events: None,
             enable_pqc: config.enable_pqc,
+            tls_backend: config.tls_backend.into(),
             #[cfg(target_os = "linux")]
             enable_tun_offload: config.enable_tun_offload,
             #[cfg(feature = "io-uring")]
@@ -601,7 +605,7 @@ pub async fn server<SA: for<'a> ServerAuth<AuthState<'a>> + Sync + Send + 'stati
 
     let tls_factory = |connection_type| -> Result<TlsServerFactory> {
         Ok(TlsServerFactory::new(
-            TlsBackend::default(),
+            config.tls_backend,
             connection_type,
             server_cert,
             server_key,

@@ -14,7 +14,7 @@ use struct_patch::{Patch, Substrate};
 
 use lightway_app_utils::{
     Validate,
-    args::{ConnectionType, Duration, IpMap, LogFormat, LogLevel, NonZeroDuration},
+    args::{ConnectionType, Duration, IpMap, LogFormat, LogLevel, NonZeroDuration, TlsBackend},
     validate_configuration_file_path,
 };
 
@@ -111,6 +111,10 @@ pub struct Config {
     #[patch(attribute(serde(default)))]
     #[patch(attribute(doc = "Enable Post Quantum Crypto"))]
     pub enable_pqc: bool,
+
+    #[patch(attribute(clap(long, value_enum)))]
+    #[patch(attribute(doc = "TLS backend to use for connections"))]
+    pub tls_backend: TlsBackend,
 
     #[patch(attribute(clap(long)))]
     #[patch(empty_value = false)]
@@ -238,6 +242,7 @@ impl Default for Config {
                 crate::DEFAULT_STATISTICS_REPORTING_INTERVAL,
             ),
             enable_pqc: false,
+            tls_backend: TlsBackend::default(),
             enable_tun_offload: false,
             enable_tun_iouring: false,
             iouring_entry_count: 1024,

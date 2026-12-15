@@ -632,7 +632,8 @@ async fn lightway_client_connect(
         ..
     } = connect_conf;
 
-    let transport = TlsClientFactory::builder(TlsBackend::default(), connection_type, root_ca_cert)
+    let tls_backend = TlsBackend::default();
+    let transport = TlsClientFactory::builder(tls_backend, connection_type, root_ca_cert)
         .with_cipher(cipher.into())
         .enable_pq_crypto()
         .build()?;
@@ -659,7 +660,7 @@ async fn lightway_client_connect(
         })
         .when_some(sni_header.as_deref(), |b, sni| b.with_sni_header(sni))
         .when(ENABLE_PMTUD, |b| b.with_pmtud_timer(pmtud_timer))
-        .with_pq_crypto(lightway_app_utils::args::KeyShare::default().into());
+        .with_pq_crypto(tls_backend.default_key_share());
 
     let conn = Arc::new(Mutex::new(conn_builder.connect(state)?));
 

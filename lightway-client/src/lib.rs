@@ -249,8 +249,12 @@ pub struct ClientConfig<ExtAppState: Send + Sync> {
     /// DNS IP to use in Tun device
     pub tun_dns_ip: Ipv4Addr,
 
-    /// Key share group for post-quantum key exchange
-    pub keyshare: KeyShare,
+    /// Key share group for post-quantum key exchange. `None` offers the
+    /// default key share of `tls_backend`.
+    pub keyshare: Option<KeyShare>,
+
+    /// TLS backend to use for connections
+    pub tls_backend: TlsBackend,
 
     /// Interval between keepalives
     pub keepalive_interval: Duration,
@@ -444,6 +448,7 @@ impl<ExtAppState: Send + Sync> ClientConfig<ExtAppState> {
             tun_peer_ip: config.tun_peer_ip,
             tun_dns_ip: config.tun_dns_ip,
             keyshare: config.keyshare,
+            tls_backend: config.tls_backend.into(),
             enable_expresslane: config.enable_expresslane,
             #[cfg(apple)]
             enable_connected_udp: config.enable_connected_udp,
@@ -1889,7 +1894,7 @@ async fn run_connector(connector: OutsideIoConnector) -> Result<Arc<dyn io::outs
 }
 
 fn tls_client_factory<ExtAppState: Send + Sync>(
-    #[cfg_attr(not(feature = "debug"), allow(unused_variables))] config: &ClientConfig<ExtAppState>,
+    config: &ClientConfig<ExtAppState>,
     connection_type: ConnectionType,
     cert_content: &str,
     cipher: Cipher,
@@ -1900,7 +1905,7 @@ fn tls_client_factory<ExtAppState: Send + Sync>(
     }
 
     let transport = TlsClientFactory::builder(
-        TlsBackend::default(),
+        config.tls_backend,
         connection_type,
         RootCertificate::PemBuffer(cert_content.as_bytes()),
     )
@@ -2038,7 +2043,11 @@ pub async fn connect<
             |b, sni| b.with_sni_header(sni),
         )
         .when(enable_pmtud, |b| b.with_pmtud_timer(pmtud_timer))
-        .with_pq_crypto(config.keyshare.into())
+        .with_pq_crypto(
+            config
+                .keyshare
+                .map_or(config.tls_backend.default_key_share(), Into::into),
+        )
         .when(outside_io.empty_first_key_share(), |b| {
             b.with_no_key_shares()
         });
