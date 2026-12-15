@@ -8,6 +8,14 @@ compile_error!("one of the `wolfssl` or `boringssl` features must be enabled");
 
 use std::path::Path;
 
+/// The wolfSSL crate, for applications that run TLS of their own.
+#[cfg(wolfssl)]
+pub use wolfssl;
+
+/// The BoringSSL crate, for applications that run TLS of their own.
+#[cfg(boringssl)]
+pub use boringssl;
+
 /// Get version string for the TLS backends that the build includes.
 ///
 /// This is the `build_info()` of each backend rendered as a single line,
