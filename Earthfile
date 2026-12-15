@@ -64,26 +64,6 @@ build-boringssl:
     SAVE ARTIFACT ./target/release/lightway-client AS LOCAL ./target/release/
     SAVE ARTIFACT ./target/release/lightway-server AS LOCAL ./target/release/
 
-# build-backend builds client/server with a specified TLS backend, used by the e2e test containers.
-build-backend:
-    FROM +source
-    ARG --required BACKEND
-    ARG EXTRA_FEATURES=""
-    LET client_features = "$BACKEND"
-    LET server_features = "$BACKEND"
-    IF [ -n "$EXTRA_FEATURES" ]
-        SET client_features = "$client_features,$EXTRA_FEATURES"
-        SET server_features = "$server_features,$EXTRA_FEATURES"
-    END
-    DO lib-rust+CARGO \
-        --args="build --release -p lightway-client --no-default-features --features $client_features" \
-        --output="release/lightway-client$"
-    DO lib-rust+CARGO \
-        --args="build --release -p lightway-server --no-default-features --features $server_features" \
-        --output="release/lightway-server$"
-    SAVE ARTIFACT ./target/release/lightway-client
-    SAVE ARTIFACT ./target/release/lightway-server
-
 build-cross-arm64-wolfssl:
     FROM +source
     LET target = "aarch64-unknown-linux-gnu"

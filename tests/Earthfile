@@ -1,7 +1,6 @@
 VERSION 0.8
 ARG --global debian = bookworm
-ARG --global BACKEND
-ARG --global EXTRA_FEATURES
+ARG --global BACKEND = wolfssl
 
 # save-all-test-containers saves all Docker container test images
 save-all-test-containers:
@@ -21,13 +20,15 @@ TEST:
     ARG SERVER_PORT
     ARG SERVER_EXTRA_ARGS=""
     ARG SERVER_TUN_MTU=1350
+    ARG SERVER_BACKEND=$BACKEND
     ARG CLIENT_EXTRA_ARGS=""
+    ARG CLIENT_BACKEND=$BACKEND
     ARG CLIENT_CONFIG_FILE="client_config.yaml"
     ARG COMPOSE_FILE="./docker-compose.yml"
     ARG TEST_SCRIPT=./run-simple-test.sh
 
-    ARG SERVER_ARGS="--config-file server_config.yaml --log-level trace ${SERVER_EXTRA_ARGS} --bind-address 0.0.0.0:${SERVER_PORT}"
-    ARG CLIENT_ARGS="--config-file ${CLIENT_CONFIG_FILE} --log-level trace ${CLIENT_EXTRA_ARGS} --server server:${SERVER_PORT}"
+    ARG SERVER_ARGS="--config-file server_config.yaml --log-level trace --tls-backend ${SERVER_BACKEND} ${SERVER_EXTRA_ARGS} --bind-address 0.0.0.0:${SERVER_PORT}"
+    ARG CLIENT_ARGS="--config-file ${CLIENT_CONFIG_FILE} --log-level trace --tls-backend ${CLIENT_BACKEND} ${CLIENT_EXTRA_ARGS} --server server:${SERVER_PORT}"
 
     LET SERVER_ARGS=$SERVER_ARGS
     LET CLIENT_ARGS=$CLIENT_ARGS
@@ -36,8 +37,8 @@ TEST:
         SET CLIENT_ARGS="$CLIENT_ARGS --mode=$MODE"
     END
 
-    ARG CLIENT_IMAGE="(./client+build-container --BACKEND=$BACKEND --EXTRA_FEATURES=$EXTRA_FEATURES --TOKIO_WORKER_THREADS=$CLIENT_TOKIO_WORKER_THREADS --debian=$debian)"
-    ARG SERVER_IMAGE="(./server+build-container --BACKEND=$BACKEND --EXTRA_FEATURES=$EXTRA_FEATURES --TOKIO_WORKER_THREADS=$SERVER_TOKIO_WORKER_THREADS --debian=$debian)"
+    ARG CLIENT_IMAGE="(./client+build-container --TOKIO_WORKER_THREADS=$CLIENT_TOKIO_WORKER_THREADS --debian=$debian)"
+    ARG SERVER_IMAGE="(./server+build-container --TOKIO_WORKER_THREADS=$SERVER_TOKIO_WORKER_THREADS --debian=$debian)"
     ARG NGINX_IMAGE="./base+build-test-nginx-container"
     ARG IPERF_IMAGE="(./base+build-test-iperf-container --debian=$debian)"
 
@@ -219,9 +220,8 @@ run-udp-tun-liveness-udp-oneway-test:
 # classical TCP/UDP/UDP+expresslane, plus TCP+PQC and UDP+PQC handshakes.
 #
 # PQC uses X25519MLKEM768. It's the only PQ key share group BoringSSL
-# supports, and the only one selectable through the BoringSSL client's
-# --keyshare CLI (the wolfSSL-only variants are cfg-gated out of the type
-# at build time). wolfSSL supports it too, so this value is the safe
+# supports: a BoringSSL client rejects the wolfSSL-only groups when it
+# connects. wolfSSL supports it too, so this value is the safe
 # cross-backend choice.
 CROSS_COMPAT_TEST:
     FUNCTION
@@ -230,52 +230,43 @@ CROSS_COMPAT_TEST:
 
     # Classical TCP
     DO +TEST --MODE=tcp --SERVER_PORT=443 \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
+        --SERVER_BACKEND=$SERVER_BACKEND --CLIENT_BACKEND=$CLIENT_BACKEND
 
     # Classical UDP
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
+        --SERVER_BACKEND=$SERVER_BACKEND --CLIENT_BACKEND=$CLIENT_BACKEND
 
     # Classical UDP + Expresslane
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
         --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--enable-expresslane" \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
+        --SERVER_BACKEND=$SERVER_BACKEND --CLIENT_BACKEND=$CLIENT_BACKEND
 
     # PQC TCP (X25519MLKEM768)
     DO +TEST --MODE=tcp --SERVER_PORT=443 \
         --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768" \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
+        --SERVER_BACKEND=$SERVER_BACKEND --CLIENT_BACKEND=$CLIENT_BACKEND
 
     # PQC UDP (X25519MLKEM768)
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
         --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768" \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
+        --SERVER_BACKEND=$SERVER_BACKEND --CLIENT_BACKEND=$CLIENT_BACKEND
 
 run-cross-compat-wolfssl-boringssl:
     # Classical TCP
     DO +TEST --MODE=tcp --SERVER_PORT=443 \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=wolfssl --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=boringssl --debian=$debian)"
+        --SERVER_BACKEND=wolfssl --CLIENT_BACKEND=boringssl
 
     # PQC TCP (X25519MLKEM768) — the only PQ group both backends speak.
     DO +TEST --MODE=tcp --SERVER_PORT=443 \
         --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768" \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=wolfssl --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=boringssl --debian=$debian)"
+        --SERVER_BACKEND=wolfssl --CLIENT_BACKEND=boringssl
 
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=wolfssl --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=boringssl --debian=$debian)"
+        --SERVER_BACKEND=wolfssl --CLIENT_BACKEND=boringssl
     
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
         --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--enable-expresslane" \
-        --SERVER_IMAGE="(./server+build-container --BACKEND=wolfssl --debian=$debian)" \
-        --CLIENT_IMAGE="(./client+build-container --BACKEND=boringssl --debian=$debian)"
+        --SERVER_BACKEND=wolfssl --CLIENT_BACKEND=boringssl
 
 # boringssl server + wolfssl client: full TCP + UDP cross-compat.
 run-cross-compat-boringssl-wolfssl:
