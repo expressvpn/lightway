@@ -3,9 +3,9 @@
 //! The implementation lives in the `lightway-expresslane` crate so external
 //! offload engines can use it without linking the TLS stack. This module
 //! re-exports it under the names the rest of lightway-core already uses, and
-//! supplies the AEAD: the same `Aes256Gcm` the rest of the tunnel uses, so
-//! ExpressLane follows whichever TLS backend is compiled in rather than
-//! pinning a second one into the build.
+//! supplies the AEAD: the `Aes256Gcm` of a TLS backend that the build
+//! includes, so ExpressLane does not pin a second crypto library into the
+//! build.
 
 use bytes::BytesMut;
 use lightway_expresslane::{ExpresslaneResult, PooledAead, PooledCipher};
@@ -14,19 +14,23 @@ pub use lightway_expresslane::{
     EXPRESSLANE_KEY_SIZE, ExpresslaneError, ExpresslaneKey, ExpresslaneVersion,
 };
 
+#[cfg(wolfssl)]
+type Aes256Gcm = wolfssl::Aes256Gcm;
+#[cfg(not(wolfssl))]
+type Aes256Gcm = boringssl::Aes256Gcm;
+
 // Make sure TLS library Aes256Gcm key size is as expected
 const _: () = {
-    assert!(crate::tls::Aes256Gcm::KEY_SIZE == EXPRESSLANE_KEY_SIZE);
+    assert!(Aes256Gcm::KEY_SIZE == EXPRESSLANE_KEY_SIZE);
 };
 
 /// The active TLS backend's AES-256-GCM, pooled so the `&mut self` cipher can
 /// be driven through the shared reference the TX path needs.
-pub(crate) struct TlsAesGcm(crate::tls::Aes256Gcm);
+pub(crate) struct TlsAesGcm(Aes256Gcm);
 
 impl PooledCipher for TlsAesGcm {
     fn build(key: &ExpresslaneKey) -> ExpresslaneResult<Self> {
-        let mut cipher =
-            crate::tls::Aes256Gcm::new().map_err(|_| ExpresslaneError::NewCipherFailed)?;
+        let mut cipher = Aes256Gcm::new().map_err(|_| ExpresslaneError::NewCipherFailed)?;
         cipher
             .set_key(key.0)
             .map_err(|_| ExpresslaneError::SetKeyFailed)?;
