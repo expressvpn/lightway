@@ -116,7 +116,12 @@ impl backend::Context for boringssl::Context {
     ) -> Result<Self::Session, TransportError> {
         let key_share = match options.key_share {
             ClientKeyShare::Default => None,
-            ClientKeyShare::Group(k) => Some(boringssl::KeyShareOffer::Group(curve_group(k))),
+            ClientKeyShare::Group(k) => {
+                let group = curve_group(k).ok_or_else(|| {
+                    TransportError::new(true, format!("BoringSSL does not support {k:?}"))
+                })?;
+                Some(boringssl::KeyShareOffer::Group(group))
+            }
             ClientKeyShare::Empty => Some(boringssl::KeyShareOffer::Empty),
         };
         let config = boringssl::SessionConfig::new(io)
@@ -147,8 +152,45 @@ const SERVER_CURVE_PQC_GROUPS: &[boringssl::CurveGroup] = &[
     boringssl::CurveGroup::EccX25519,
 ];
 
-fn curve_group(key_share: KeyShare) -> boringssl::CurveGroup {
+fn curve_group(key_share: KeyShare) -> Option<boringssl::CurveGroup> {
     match key_share {
-        KeyShare::X25519MLKEM768 => boringssl::CurveGroup::X25519MLKEM768,
+        KeyShare::P521MLKEM1024 => None,
+        KeyShare::X25519MLKEM768 => Some(boringssl::CurveGroup::X25519MLKEM768),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::generic::ClientFactoryBuilder;
+    use super::Boringssl;
+    use crate::transport::{
+        ClientKeyShare, ClientTransportArgs, ClientTransportFactory, TransportArgs,
+    };
+    use crate::{ConnectionType, KeyShare, RootCertificate};
+
+    #[test]
+    fn connect_rejects_p521mlkem1024_key_share() {
+        let factory = ClientFactoryBuilder::<Boringssl>::new(
+            ConnectionType::Datagram,
+            RootCertificate::PemBuffer(include_bytes!("../../../../tests/certs/ca.crt")),
+        )
+        .unwrap()
+        .build();
+        let client = ClientTransportArgs {
+            domain_name: None,
+            sni: None,
+            key_share: ClientKeyShare::Group(KeyShare::P521MLKEM1024),
+        };
+
+        let Err(err) = factory.connect(
+            TransportArgs {
+                max_udp_payload: 1400,
+            },
+            client,
+        ) else {
+            panic!("BoringSSL accepted a P521MLKEM1024 key share");
+        };
+
+        assert!(err.is_fatal());
     }
 }
