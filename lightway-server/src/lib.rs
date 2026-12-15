@@ -77,12 +77,40 @@ fn debug_pkt_codec_fac(
     }
 }
 
+/// Connection details passed to the [`ServerAuth`] `authorize_*` methods.
+///
+/// Build one with [`AuthState::new`]; new fields may be added.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct AuthState<'a> {
     pub local_addr: &'a SocketAddr,
     pub peer_addr: &'a SocketAddr,
     pub internal_ip: &'a Option<Ipv4Addr>,
     pub tunnel_protocol_version: Option<Version>,
+}
+
+impl<'a> AuthState<'a> {
+    /// An auth state with no tunnel protocol version.
+    pub const fn new(
+        local_addr: &'a SocketAddr,
+        peer_addr: &'a SocketAddr,
+        internal_ip: &'a Option<Ipv4Addr>,
+    ) -> Self {
+        Self {
+            local_addr,
+            peer_addr,
+            internal_ip,
+            tunnel_protocol_version: None,
+        }
+    }
+
+    /// Set [`Self::tunnel_protocol_version`].
+    pub const fn with_tunnel_protocol_version(self, version: Option<Version>) -> Self {
+        Self {
+            tunnel_protocol_version: version,
+            ..self
+        }
+    }
 }
 
 struct AuthAdapter<SA: for<'a> ServerAuth<AuthState<'a>>>(SA);
@@ -99,12 +127,12 @@ impl<SA: for<'a> ServerAuth<AuthState<'a>>> ServerAuth<connection::ConnectionSta
             AuthMethod::VersionedToken { version, .. } => Some(*version),
             _ => None,
         };
-        let mut auth_state = AuthState {
-            local_addr: &app_state.local_addr,
-            peer_addr: &app_state.peer_addr,
-            internal_ip: &app_state.internal_ip,
-            tunnel_protocol_version,
-        };
+        let mut auth_state = AuthState::new(
+            &app_state.local_addr,
+            &app_state.peer_addr,
+            &app_state.internal_ip,
+        )
+        .with_tunnel_protocol_version(tunnel_protocol_version);
         let authorized = self.0.authorize(method, &mut auth_state);
         if matches!(authorized, ServerAuthResult::Denied) {
             metrics::connection_rejected_access_denied();
