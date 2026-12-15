@@ -9,7 +9,7 @@ As part of any code contribution, we will list the author's name and what was co
 
 Lightway uses wolfSSL by default, and it remains the main, recommended TLS
 backend. BoringSSL is now also supported as an alternative backend, selected
-at compile time via cargo features (the two are mutually exclusive). See
+at startup with the `tls_backend` setting. See
 [TLS backends](./tls_backends.md) for how to enable each one.
 
 ## Does Lightway client/server applications support IPv6 ?

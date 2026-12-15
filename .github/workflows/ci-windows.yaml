@@ -68,7 +68,7 @@ jobs:
           if [ "${{ matrix.backend }}" = "boringssl" ]; then
             echo "features=--no-default-features --features boringssl" >> "$GITHUB_OUTPUT"
           else
-            echo "features=" >> "$GITHUB_OUTPUT"
+            echo "features=--no-default-features --features wolfssl" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Configure BoringSSL ARM64 build (clang-cl + Ninja)

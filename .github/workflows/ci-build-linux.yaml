@@ -10,7 +10,7 @@ jobs:
         include:
           - target: test-miri
             privileged: false
-          - target: test-wolfssl
+          - target: test
             privileged: true
           - target: test-boringssl
             privileged: true
@@ -18,7 +18,7 @@ jobs:
             privileged: true
           - target: test-cross-riscv64-wolfssl
             privileged: true
-          - target: build-wolfssl
+          - target: build
             privileged: false
           - target: build-boringssl
             privileged: false
@@ -51,14 +51,14 @@ jobs:
         run: earthly --ci --output ${{ matrix.privileged == true && '--allow-privileged' || '' }} +${{ matrix.target }}
 
       - name: Upload lightway-client artifact (x86_64, wolfssl)
-        if: matrix.target == 'build-wolfssl'
+        if: matrix.target == 'build'
         uses: actions/upload-artifact@v7.0.1
         with:
           name: lightway-client-x86_64-unknown-linux-gnu-wolfssl
           path: target/release/lightway-client
 
       - name: Upload lightway-server artifact (x86_64, wolfssl)
-        if: matrix.target == 'build-wolfssl'
+        if: matrix.target == 'build'
         uses: actions/upload-artifact@v7.0.1
         with:
           name: lightway-server-x86_64-unknown-linux-gnu-wolfssl
