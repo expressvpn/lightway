@@ -2043,11 +2043,7 @@ pub async fn connect<
             |b, sni| b.with_sni_header(sni),
         )
         .when(enable_pmtud, |b| b.with_pmtud_timer(pmtud_timer))
-        .with_pq_crypto(
-            config
-                .keyshare
-                .map_or(config.tls_backend.default_key_share(), Into::into),
-        )
+        .when_some(config.keyshare, |b, k| b.with_pq_crypto(k.into()))
         .when(outside_io.empty_first_key_share(), |b| {
             b.with_no_key_shares()
         });

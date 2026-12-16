@@ -752,9 +752,13 @@ impl PQCrypto {
             TlsBackend::Wolfssl => match self.keyshare {
                 Some(KeyShare::P521MLKEM1024) => "SecP521r1MLKEM1024",
                 Some(KeyShare::X25519MLKEM768) => "X25519MLKEM768",
-                // Test cases should always set a keyshare when server_pqc is on;
-                // None falls back to the wolfSSL default, P521MLKEM1024.
-                None => "SecP521r1MLKEM1024",
+                // The client offers the default key share of its backend.
+                None => match backends.client {
+                    #[cfg(boringssl)]
+                    TlsBackend::Boringssl => "X25519MLKEM768",
+                    #[cfg(wolfssl)]
+                    TlsBackend::Wolfssl => "SecP521r1MLKEM1024",
+                },
             },
         }
     }
@@ -764,7 +768,7 @@ impl Default for PQCrypto {
     fn default() -> Self {
         Self {
             server_pqc: true,
-            keyshare: Some(TlsBackend::default().default_key_share()),
+            keyshare: None,
         }
     }
 }

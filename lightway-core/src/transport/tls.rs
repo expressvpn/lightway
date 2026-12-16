@@ -12,12 +12,9 @@ mod wolfssl_backend;
 use super::{
     ClientTransportArgs, ClientTransportFactory, Transport, TransportArgs, TransportError,
 };
-use crate::{
-    BuilderPredicates, Cipher, ConnectionType, KeyShare, RootCertificate, Secret, TlsBackend,
-};
-use backend::Backend;
+use crate::{BuilderPredicates, Cipher, ConnectionType, RootCertificate, Secret, TlsBackend};
 
-/// Evaluates `$body` with `$B` as the [`Backend`] of `$backend`. This is
+/// Evaluates `$body` with `$B` as the [`backend::Backend`] of `$backend`. This is
 /// the one place that lists the backends.
 macro_rules! with_backend {
     ($backend:expr, $B:ident => $body:expr) => {
@@ -34,14 +31,6 @@ macro_rules! with_backend {
             }
         }
     };
-}
-
-impl TlsBackend {
-    /// The key share that a client offers when its configuration names
-    /// none.
-    pub fn default_key_share(self) -> KeyShare {
-        with_backend!(self, B => B::DEFAULT_KEY_SHARE)
-    }
 }
 
 /// An error while building a TLS factory.
@@ -84,6 +73,9 @@ impl TlsClientFactoryBuilder<'_> {
     /// On BoringSSL this sets the context's supported_groups to the PQ list
     /// so a per-connection PQ key share can be offered. On wolfSSL it is a
     /// no-op: PQ groups are configured per session instead.
+    ///
+    /// A connection that names no key share then offers the default key
+    /// share of the backend.
     pub fn enable_pq_crypto(self) -> Self {
         Self { pqc: true, ..self }
     }

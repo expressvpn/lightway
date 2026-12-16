@@ -11,14 +11,15 @@ use super::{
     TlsClientFactoryBuilder, TlsFactoryError, record_size,
 };
 use crate::transport::{
-    ClientTransportArgs, ClientTransportFactory, Delivery, Poll, PollResult, Transport,
-    TransportArgs, TransportCaps, TransportError,
+    ClientKeyShare, ClientTransportArgs, ClientTransportFactory, Delivery, Poll, PollResult,
+    Transport, TransportArgs, TransportCaps, TransportError,
 };
 use crate::{ConnectionType, MAX_DTLS_HEADER_SIZE, ProtocolVersion, Secret};
 
 pub(crate) struct ClientFactory<B: Backend> {
     tls_ctx: B::Context,
     connection_type: ConnectionType,
+    pqc: bool,
 }
 
 impl<B: Backend> ClientFactory<B> {
@@ -37,6 +38,7 @@ impl<B: Backend> ClientFactory<B> {
         Ok(Self {
             tls_ctx: tls_ctx.build(),
             connection_type,
+            pqc: settings.pqc,
         })
     }
 }
@@ -59,7 +61,10 @@ impl<B: Backend> ClientTransportFactory for ClientFactory<B> {
             dtls13_allow_ch_frag: false,
             domain_name: client.domain_name.as_deref(),
             sni: client.sni.as_deref(),
-            key_share: client.key_share,
+            key_share: match client.key_share {
+                ClientKeyShare::Default if self.pqc => ClientKeyShare::Group(B::DEFAULT_KEY_SHARE),
+                key_share => key_share,
+            },
         };
         let session = self.tls_ctx.new_session(io, options)?;
         Ok(Box::new(TlsTransport::new(

@@ -12,8 +12,8 @@ use crate::{Cipher, ConnectionType, KeyShare, ProtocolVersion, RootCertificate, 
 
 /// A TLS backend that the build includes.
 pub(crate) trait Backend: 'static {
-    /// The key share that a client offers when its configuration names
-    /// none.
+    /// The key share that a client with PQ crypto offers when its
+    /// connection names none.
     const DEFAULT_KEY_SHARE: KeyShare;
 
     type ContextBuilder: ContextBuilder<Context = Self::Context>;

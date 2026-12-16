@@ -1,6 +1,6 @@
 /// Key share group for post-quantum key exchange.
 /// Client can choose one based on server compatibility.
-/// [`crate::TlsBackend::default_key_share`] gives the default.
+/// [`crate::TlsClientFactoryBuilder::enable_pq_crypto`] gives the default.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum KeyShare {
     /// P-521 + ML-KEM-1024 (wolfSSL only)

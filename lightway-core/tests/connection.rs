@@ -108,7 +108,7 @@ async fn run_test<S: TestSock>(
 )]
 #[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(KeyShare::X25519MLKEM768) }, false, false; "PQC X25519MLKEM768")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: Some(KeyShare::X25519MLKEM768) }, false, false; "server PQC disabled + X25519MLKEM768")]
-#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(TlsBackend::default().default_key_share()) },      false, false; "PQC default keyshare")]
+#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: None }, false, false; "PQC default keyshare")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: None }, false, false; "no PQC")]
 #[test_case(Some(Cipher::Aes256),   PQCrypto { server_pqc: false, keyshare: None }, false, false; "no PQC + aes")]
 #[test_case(Some(Cipher::Chacha20), PQCrypto { server_pqc: false, keyshare: None }, false, false; "no PQC + chacha20")]
@@ -322,7 +322,7 @@ async fn inside_pkt_codec_stall_triggers_codec_downgrade() {
 )]
 #[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(KeyShare::X25519MLKEM768) }; "PQC X25519MLKEM768")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: Some(KeyShare::X25519MLKEM768) }; "server PQC disabled + X25519MLKEM768")]
-#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: Some(TlsBackend::default().default_key_share()) };      "PQC default keyshare")]
+#[test_case(None,                   PQCrypto { server_pqc: true,  keyshare: None }; "PQC default keyshare")]
 #[test_case(None,                   PQCrypto { server_pqc: false, keyshare: None }; "no PQC")]
 #[test_case(Some(Cipher::Aes256),   PQCrypto { server_pqc: false, keyshare: None }; "no PQC + aes")]
 #[test_case(Some(Cipher::Chacha20), PQCrypto { server_pqc: false, keyshare: None }; "no PQC + chacha20")]
@@ -355,12 +355,11 @@ fn across(
         TlsBackend::Wolfssl => TlsBackend::Boringssl,
         TlsBackend::Boringssl => TlsBackend::Wolfssl,
     };
-    let keyshare = keyshare.unwrap_or(client.default_key_share());
     (
         Backends { client, server },
         PQCrypto {
             server_pqc,
-            keyshare: Some(keyshare),
+            keyshare,
         },
     )
 }
