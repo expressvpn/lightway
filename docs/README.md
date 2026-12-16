@@ -18,6 +18,7 @@
 * [TLS backends (wolfSSL / BoringSSL)](./tls_backends.md)
 * [Transports](./transport.md)
 * [Inside Packet Codec](./inside_packet_codec.md)
+* [Policy Routing (Linux)](./policy_routing.md)
 * [Expresslane](./expresslane.md)
 * [FAQ](./faq.md)
 
