@@ -821,6 +821,12 @@ impl<AppState: Send> Connection<AppState> {
         self.set_expresslane_degraded();
     }
 
+    #[cfg(test)]
+    pub(crate) fn age_expresslane_degrade(&mut self, by: Duration) {
+        let at = self.expresslane.degrade_settled_at;
+        self.expresslane.degrade_settled_at = at.and_then(|at| at.checked_sub(by));
+    }
+
     /// Get the current connection activity statistics.
     pub fn activity(&self) -> ConnectionActivity {
         self.activity
@@ -1830,6 +1836,7 @@ impl<AppState: Send> Connection<AppState> {
 
             self.activity.last_outside_data_received = Instant::now();
             self.update_session_id(Some(hdr.session));
+            self.expresslane_data_while_degraded();
             self.handle_outside_data_bytes(data, is_encoded)?;
             return Ok(1);
         }
@@ -2237,6 +2244,23 @@ impl<AppState: Send> Connection<AppState> {
         self.send_frame_or_queue(msg)
     }
 
+    /// Expresslane data decrypted while degraded: the peer still sends it.
+    /// Tell it again once nothing from before can still be in flight.
+    fn expresslane_data_while_degraded(&mut self) {
+        let settling = self
+            .expresslane
+            .degrade_settled_at
+            .is_some_and(|at| at.elapsed() < expresslane::EXPRESSLANE_DEGRADE_NOTICE_REPEAT_AFTER);
+        if self.expresslane.state != ExpresslaneState::Degraded
+            || self.expresslane.rotation_outstanding()
+            || settling
+        {
+            return;
+        }
+        debug!("Peer still sends expresslane data after the degrade, telling it again");
+        self.send_degrade_notice();
+    }
+
     fn expresslane_supported(&self) -> bool {
         self.caps.has_wire_header()
             && self
@@ -2260,6 +2284,9 @@ impl<AppState: Send> Connection<AppState> {
             return;
         }
         self.expresslane.state = new_state;
+        if new_state == ExpresslaneState::Degraded {
+            self.expresslane.degrade_settled_at = Some(Instant::now());
+        }
         self.publish_expresslane();
         self.event(Event::ExpresslaneStateChanged(new_state));
     }
@@ -2327,6 +2354,9 @@ impl<AppState: Send> Connection<AppState> {
                 self.expresslane.retransmit_count = 0;
                 self.expresslane.resolved_config_counter = config.counter;
                 self.expresslane.key_update_timed_out = false;
+                if self.expresslane.state == ExpresslaneState::Degraded {
+                    self.expresslane.degrade_settled_at = Some(Instant::now());
+                }
                 // Self key updated, expresslane may now be ready.
                 self.expresslane_key_changed();
             }
@@ -2339,6 +2369,8 @@ impl<AppState: Send> Connection<AppState> {
             if config.is_degrade_notice() {
                 // The peer resends until acked, and the first ack may be lost.
                 self.ack_expresslane_config(config);
+                // Or it still gets our expresslane: a consumer that did not stop gets another go.
+                self.publish_expresslane();
             } else {
                 debug!("Ignoring expresslane config from peer (expresslane degraded)");
             }
@@ -2481,10 +2513,16 @@ impl<AppState: Send> Connection<AppState> {
     /// Mark expresslane as [Degraded](ExpresslaneState::Degraded) and notify the peer to also disable
     fn set_expresslane_degraded(&mut self) {
         self.set_expresslane_state(ExpresslaneState::Degraded);
+        let _ = self
+            .expresslane
+            .data
+            .update_next_self_key(ExpresslaneKey::INVALID);
+        self.send_degrade_notice();
+    }
 
+    /// Tell the peer that expresslane is degraded, until it acks.
+    fn send_degrade_notice(&mut self) {
         let key = ExpresslaneKey::INVALID;
-        let _ = self.expresslane.data.update_next_self_key(key);
-
         let version = match self.expresslane.data.version() {
             ExpresslaneVersion::Unknown => ExpresslaneVersion::MAX,
             v => v,

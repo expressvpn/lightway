@@ -79,6 +79,11 @@ pub(crate) const EXPRESSLANE_MISSING_STATS_LIMIT: u8 = 3;
 /// Longest wait between resends of a degrade notice, which go on until acked.
 pub(crate) const EXPRESSLANE_DEGRADE_NOTICE_MAX_WAIT: Duration = Duration::from_secs(10);
 
+/// Expresslane data from the peer that still decrypts this long after this
+/// side degraded, or had a degrade notice acked, was not in flight from
+/// before: the peer still sends it, and is told again.
+pub(crate) const EXPRESSLANE_DEGRADE_NOTICE_REPEAT_AFTER: Duration = Duration::from_secs(5);
+
 /// Packet counters for ExpressLane health monitoring.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ExpresslanePacketStats {
@@ -188,6 +193,8 @@ pub(crate) struct Expresslane<AppState: Send> {
     pub(crate) last_key_rotation: Option<Instant>,
     /// The last key update of this side timed out, and none was acked since.
     pub(crate) key_update_timed_out: bool,
+    /// When this side degraded, or last had a degrade notice acked.
+    pub(crate) degrade_settled_at: Option<Instant>,
     /// Peer's total packets sent as of the last received Pong
     pub(crate) prev_peer_sent: u64,
     /// Peer's total packets received as of the last received Pong
@@ -235,6 +242,7 @@ impl<AppState: Send> Expresslane<AppState> {
             retransmit_count: 0,
             last_key_rotation: None,
             key_update_timed_out: false,
+            degrade_settled_at: None,
             prev_peer_sent: 0,
             prev_peer_recv: 0,
             last_snapshot_sent: 0,

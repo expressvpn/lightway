@@ -4,8 +4,8 @@
 use super::*;
 use crate::SessionId;
 use crate::connection::expresslane::{
-    ExpresslaneCb, ExpresslaneCbData, ExpresslaneCbType, ExpresslaneMetrics,
-    ExpresslaneMetricsType, ExpresslanePacketStats, ExpresslaneStatsError,
+    EXPRESSLANE_DEGRADE_NOTICE_REPEAT_AFTER, ExpresslaneCb, ExpresslaneCbData, ExpresslaneCbType,
+    ExpresslaneMetrics, ExpresslaneMetricsType, ExpresslanePacketStats, ExpresslaneStatsError,
 };
 use crate::wire::{ExpresslaneData, ExpresslaneKey, Frame, Header};
 use ExpresslaneState::{Active, Degraded, Disabled, Inactive, WaitingForClient};
@@ -139,6 +139,8 @@ struct OffloadEngine {
     sessions_taken: AtomicUsize,
     offloads_send: bool,
     offloads_recv: bool,
+    /// Stops it fails to make, and goes on sending through.
+    failed_stops: AtomicUsize,
 }
 
 impl OffloadEngine {
@@ -195,6 +197,15 @@ impl ExpresslaneCb<()> for OffloadEngine {
         let mut session = self.session.lock().unwrap();
         let sending = data.state == Active;
         let keys = !data.self_key.is_invalid() && !data.peer_key.is_invalid();
+        let fails = |n: usize| n.checked_sub(1);
+        if !(sending && keys)
+            && self
+                .failed_stops
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, fails)
+                .is_ok()
+        {
+            return;
+        }
         if !self.offloads_recv && !(sending && keys) {
             *session = None;
             return;
@@ -1023,6 +1034,63 @@ fn a_server_that_follows_a_degrade_gives_its_key_update_up() {
     assert!(fx.client_timers.is_empty() && fx.server_timers.is_empty());
     assert_eq!(fx.states(), (Degraded, Degraded));
     assert_eq!(fx.outcome(), Outcome::Flows);
+}
+
+/// The server's engine fails to stop when the client degrades, and goes on
+/// sending expresslane. Its first frames could have been in flight before the
+/// degrade, but later ones tell the client the server did not stop: the client
+/// tells it again, the server publishes again, and this time the engine stops.
+#[test]
+fn a_server_still_sending_expresslane_after_the_degrade_is_told_again() {
+    let mut fx = Fx::active_with(Setup {
+        engine: true,
+        engine_offloads_send: true,
+        ..Default::default()
+    });
+    let engine = fx.engine.clone().unwrap();
+    engine.failed_stops.store(1, Ordering::SeqCst);
+    fx.client_degrades();
+    assert_eq!(fx.states(), (Degraded, Degraded));
+
+    assert!(fx.down());
+    assert!(engine.holds_session());
+
+    fx.on_client(|c| c.age_expresslane_degrade(EXPRESSLANE_DEGRADE_NOTICE_REPEAT_AFTER));
+    assert!(fx.down());
+    assert!(!engine.holds_session());
+    assert_eq!(fx.outcome(), Outcome::Flows);
+}
+
+/// Anyone who saw the session id can send a frame that does not decrypt, so
+/// only one that does tells the peer again.
+#[test]
+fn a_replayed_frame_does_not_repeat_the_degrade_notice() {
+    let mut fx = Fx::active(false);
+    let packet = fx.packet();
+    fx.server_sends(&packet);
+    let (_, frame) = pop(&fx.down).unwrap();
+    assert_eq!(classify(&frame), Pkt::Expresslane);
+    fx.client_receives(&frame);
+    fx.client_degrades();
+    fx.on_client(|c| c.age_expresslane_degrade(EXPRESSLANE_DEGRADE_NOTICE_REPEAT_AFTER));
+
+    fx.client_receives(&frame);
+
+    assert!(pop(&fx.up).is_none());
+}
+
+/// A degraded side publishes again on a repeated degrade notice, so a
+/// consumer that did not stop gets the state once more.
+#[test]
+fn a_repeated_degrade_notice_publishes_again() {
+    let (mut fx, _, server) = recorded();
+    fx.lose = every(Dir::Down, Pkt::Ack);
+    fx.client_degrades();
+    server.take();
+
+    fx.retransmit();
+
+    assert_eq!(server.take(), [(Degraded, true)]);
 }
 
 fn server_that_missed_the_degrade() -> Fx {
