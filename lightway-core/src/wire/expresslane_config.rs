@@ -92,6 +92,11 @@ impl ExpresslaneConfig {
     /// Wire overhead in bytes
     const WIRE_OVERHEAD: usize = 44;
 
+    /// Not a failed key update, which is also not enabled but has a random key.
+    pub(crate) fn is_degrade_notice(&self) -> bool {
+        !self.ack && !self.enabled && self.key.is_invalid()
+    }
+
     pub(crate) fn try_from_wire(buf: &mut BorrowedBytesMut) -> FromWireResult<ExpresslaneConfig> {
         if buf.len() < Self::WIRE_OVERHEAD {
             return Err(FromWireError::InsufficientData);
