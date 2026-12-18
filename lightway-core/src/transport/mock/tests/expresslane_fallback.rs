@@ -126,14 +126,19 @@ struct EngineSession {
     crypto: ExpresslaneData,
     session_id: SessionId,
     peer: SocketAddr,
+    sending: bool,
 }
 
-/// A server offload engine, as the callback allows. It holds a session while
-/// published active with valid keys, and numbers a new one's frames from one.
+/// A server offload engine, as the callback allows. It sends while published
+/// active with valid keys, and numbers a new session's frames from one.
+/// Otherwise one that only sends drops its session, and one that receives
+/// keeps receiving with the last keys it was given.
 #[derive(Default)]
 struct OffloadEngine {
     session: Mutex<Option<EngineSession>>,
     sessions_taken: AtomicUsize,
+    offloads_send: bool,
+    offloads_recv: bool,
 }
 
 impl OffloadEngine {
@@ -147,7 +152,7 @@ impl OffloadEngine {
 
     fn encrypt(&self, packet: &[u8]) -> Option<(SocketAddr, BytesMut)> {
         let session = self.session.lock().unwrap();
-        let session = session.as_ref()?;
+        let session = session.as_ref().filter(|s| s.sending)?;
         let mut buf = BytesMut::new();
         Header {
             version: Version::MAXIMUM,
@@ -188,8 +193,16 @@ impl OffloadEngine {
 impl ExpresslaneCb<()> for OffloadEngine {
     fn update(&self, session_id: SessionId, data: ExpresslaneCbData, _: &()) {
         let mut session = self.session.lock().unwrap();
-        if data.state != Active || data.self_key.is_invalid() || data.peer_key.is_invalid() {
+        let sending = data.state == Active;
+        let keys = !data.self_key.is_invalid() && !data.peer_key.is_invalid();
+        if !self.offloads_recv && !(sending && keys) {
             *session = None;
+            return;
+        }
+        if !keys {
+            if let Some(session) = session.as_mut() {
+                session.sending = false;
+            }
             return;
         }
         let session = session.get_or_insert_with(|| {
@@ -198,13 +211,23 @@ impl ExpresslaneCb<()> for OffloadEngine {
                 crypto: ExpresslaneData::new(data.version),
                 session_id,
                 peer: data.peer_sockaddr,
+                sending,
             }
         });
+        session.sending = sending;
         session.session_id = session_id;
         session.peer = data.peer_sockaddr;
         session.crypto.update_next_self_key(data.self_key).unwrap();
         session.crypto.promote_self_key();
         session.crypto.update_peer_key(data.peer_key).unwrap();
+    }
+
+    fn offloads_send(&self) -> bool {
+        self.offloads_send
+    }
+
+    fn offloads_recv(&self) -> bool {
+        self.offloads_recv
     }
 
     fn event(&self, _: SessionId, event: &Event, _: &()) {
@@ -233,6 +256,8 @@ impl ExpresslaneMetrics for OffloadEngine {
 #[derive(Default)]
 struct Setup {
     engine: bool,
+    engine_offloads_send: bool,
+    engine_offloads_recv: bool,
     client_off: bool,
     server_off: bool,
     client_stats: Option<Stats>,
@@ -291,7 +316,13 @@ impl Fx {
         });
         let client_tun = Arc::new(Tun::default());
         let server_tun = Arc::new(Tun::default());
-        let engine = setup.engine.then(|| Arc::new(OffloadEngine::default()));
+        let engine = setup.engine.then(|| {
+            Arc::new(OffloadEngine {
+                offloads_send: setup.engine_offloads_send,
+                offloads_recv: setup.engine_offloads_recv,
+                ..Default::default()
+            })
+        });
         let stats = |stats: Option<Stats>| stats.map(|s| Arc::new(s) as ExpresslaneMetricsType);
 
         let mut client_ctx = ClientContextBuilder::new(
@@ -1301,4 +1332,74 @@ fn packets_the_connection_sends_next_to_the_engine_are_delivered() {
         fx.pump();
         assert!(fx.client_tun.0.lock().unwrap().contains(&packet));
     }
+}
+
+fn offloading_engine() -> Fx {
+    Fx::active_with(Setup {
+        engine: true,
+        engine_offloads_send: true,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn packets_the_connection_sends_next_to_an_engine_that_offloads_sends_are_delivered() {
+    let mut fx = offloading_engine();
+
+    for _ in 0..ROUNDS {
+        fx.round(32, true);
+        let packet = fx.packet();
+        fx.connection_sends(&packet);
+        let down = fx.down.lock().unwrap();
+        assert!(down.iter().all(|(_, d)| classify(d) != Pkt::Expresslane));
+        drop(down);
+        fx.pump();
+        assert!(fx.client_tun.0.lock().unwrap().contains(&packet));
+    }
+}
+
+#[test]
+fn an_engine_that_offloads_sends_and_lost_its_session_keeps_data_flowing() {
+    let mut fx = offloading_engine();
+    fx.engine.clone().unwrap().evict();
+
+    assert_eq!(fx.outcome(), Outcome::Flows);
+}
+
+/// The server's key update timed out, so it is inactive while the client
+/// still sends expresslane. An engine that receives takes that uplink.
+#[test]
+fn an_engine_that_receives_takes_the_uplink_while_its_side_is_inactive() {
+    let mut fx = Fx::in_states_with(
+        (Active, Inactive),
+        Setup {
+            engine: true,
+            engine_offloads_recv: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(fx.outcome(), Outcome::Flows);
+}
+
+#[test]
+fn a_frame_the_engine_received_is_dropped_when_replayed_to_the_connection() {
+    let mut fx = Fx::active_with(Setup {
+        engine: true,
+        engine_offloads_recv: true,
+        ..Default::default()
+    });
+    let packet = fx.packet();
+    fx.client_sends(&packet);
+    let (from, frame) = pop(&fx.up).unwrap();
+    assert_eq!(classify(&frame), Pkt::Expresslane);
+    fx.server_receives(from, &frame);
+
+    let mut replay = frame.clone();
+    let frames = fx
+        .on_server(|s| s.outside_data_received(OutsidePacket::Wire(&mut replay)))
+        .unwrap();
+
+    assert_eq!(frames, 0);
+    let tun = fx.server_tun.0.lock().unwrap();
+    assert_eq!(tun.iter().filter(|p| **p == packet).count(), 1);
 }

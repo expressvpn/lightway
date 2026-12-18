@@ -36,6 +36,20 @@ pub trait ExpresslaneCb<AppState> {
     /// client, session id change.
     fn update(&self, session_id: SessionId, data: ExpresslaneCbData, state: &AppState);
 
+    /// The consumer sends the connection's expresslane data, so the connection
+    /// sends its own over DTLS. Read once, when the connection is built.
+    fn offloads_send(&self) -> bool {
+        false
+    }
+
+    /// The consumer receives the connection's expresslane data, so the
+    /// connection drops any that still reaches it. The consumer then has to
+    /// keep receiving with the last keys it was given, whatever the state,
+    /// until the connection ends. Read once, when the connection is built.
+    fn offloads_recv(&self) -> bool {
+        false
+    }
+
     /// Called for each [`Event`] the connection raises, with the session id
     /// it uses at that point, just before the event reaches the
     /// [`EventCallback`](crate::EventCallback).
@@ -195,6 +209,10 @@ pub(crate) struct Expresslane<AppState: Send> {
     /// Callback invoked on session key updates so the application can
     /// propagate them to an external consumer.
     pub(crate) cb: Option<ExpresslaneCbType<AppState>>,
+    /// [`ExpresslaneCb::offloads_send`] of `cb`.
+    pub(crate) send_offloaded: bool,
+    /// [`ExpresslaneCb::offloads_recv`] of `cb`.
+    pub(crate) recv_offloaded: bool,
     /// External metrics provider
     pub(crate) metrics: Option<ExpresslaneMetricsType>,
     /// Interval between expresslane key rotations
@@ -208,6 +226,8 @@ impl<AppState: Send> Expresslane<AppState> {
         metrics: Option<ExpresslaneMetricsType>,
         keys_rotation_interval: Duration,
     ) -> Self {
+        let send_offloaded = cb.as_ref().is_some_and(|cb| cb.offloads_send());
+        let recv_offloaded = cb.as_ref().is_some_and(|cb| cb.offloads_recv());
         Self {
             state,
             config_counter: 0,
@@ -225,6 +245,8 @@ impl<AppState: Send> Expresslane<AppState> {
             missing_peer_reports: 0,
             data: ExpresslaneData::new(ExpresslaneVersion::Unknown),
             cb,
+            send_offloaded,
+            recv_offloaded,
             metrics,
             keys_rotation_interval,
         }

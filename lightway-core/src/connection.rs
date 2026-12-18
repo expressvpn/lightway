@@ -1421,7 +1421,7 @@ impl<AppState: Send> Connection<AppState> {
             ));
         }
 
-        if self.expresslane_ready() {
+        if self.expresslane_ready() && !self.expresslane.send_offloaded {
             return self.send_expresslane_data(data, is_encoded);
         }
 
@@ -1818,6 +1818,10 @@ impl<AppState: Send> Connection<AppState> {
         if let Some(hdr) = hdr
             && hdr.expresslane_data
         {
+            // The consumer's replay window saw these; ours is cold and would take replays.
+            if self.expresslane.recv_offloaded {
+                return Ok(0);
+            }
             let (data, is_encoded) = self
                 .expresslane
                 .data
