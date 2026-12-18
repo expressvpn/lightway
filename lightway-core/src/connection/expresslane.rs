@@ -72,6 +72,9 @@ pub const DEFAULT_EXPRESSLANE_KEYS_ROTATION_INTERVAL: Duration = Duration::from_
 /// the peer's counter snapshot, so one is never enough.
 pub(crate) const EXPRESSLANE_DEGRADE_STRIKES: u8 = 3;
 
+/// A direction's strikes are forgotten this long after its last bad window.
+pub(crate) const EXPRESSLANE_STRIKES_EXPIRY: Duration = Duration::from_mins(10);
+
 /// Consecutive health windows without a stats reading, in either direction,
 /// before the connection stops flying blind and degrades.
 pub(crate) const EXPRESSLANE_MISSING_STATS_LIMIT: u8 = 3;
@@ -83,6 +86,66 @@ pub(crate) const EXPRESSLANE_DEGRADE_NOTICE_MAX_WAIT: Duration = Duration::from_
 /// side degraded, or had a degrade notice acked, was not in flight from
 /// before: the peer still sends it, and is told again.
 pub(crate) const EXPRESSLANE_DEGRADE_NOTICE_REPEAT_AFTER: Duration = Duration::from_secs(5);
+
+/// Rejected frames, none decrypted between, before the receive path counts
+/// as stalled: more than duplication or reordering leaves, less than a burst.
+pub(crate) const EXPRESSLANE_RX_STALL_MIN_FRAMES: u32 = 32;
+
+/// Separate seconds those frames must span, so no burst of unauthenticated
+/// replays is enough and a degrade notice gets three retransmits to land.
+pub(crate) const EXPRESSLANE_RX_STALL_MIN_SECONDS: u32 = 5;
+
+/// Detects a stalled receive path. Only a decrypted frame ends a run, not a
+/// pause: on a quiet connection rejected frames come far apart.
+#[derive(Debug, Default)]
+pub(crate) struct RxStall(Option<RxStallRun>);
+
+#[derive(Debug)]
+struct RxStallRun {
+    first: Instant,
+    frames: u32,
+    /// Whole seconds since `first` in which a frame was rejected.
+    seconds: u32,
+    /// The latest of them, in seconds awake: `Instant` stops while asleep.
+    last_second: u64,
+}
+
+impl RxStall {
+    /// Count a rejected frame. Returns true when the run amounts to a stall.
+    pub(crate) fn rejected(&mut self, now: Instant) -> bool {
+        let run = self.0.get_or_insert(RxStallRun {
+            first: now,
+            frames: 0,
+            seconds: 0,
+            last_second: 0,
+        });
+        let second = now.saturating_duration_since(run.first).as_secs();
+        if run.frames == 0 || second != run.last_second {
+            run.seconds = run.seconds.saturating_add(1);
+            run.last_second = second;
+        }
+        run.frames = run.frames.saturating_add(1);
+
+        let stalled = run.frames >= EXPRESSLANE_RX_STALL_MIN_FRAMES
+            && run.seconds >= EXPRESSLANE_RX_STALL_MIN_SECONDS;
+        if stalled {
+            self.0 = None;
+        }
+        stalled
+    }
+
+    pub(crate) fn decrypted(&mut self) {
+        self.0 = None;
+    }
+
+    /// Make the run look `by` older, so the next frame falls in a later second.
+    #[cfg(test)]
+    pub(crate) fn age(&mut self, by: Duration) {
+        if let Some(run) = &mut self.0 {
+            run.first = run.first.checked_sub(by).expect("uptime shorter than `by`");
+        }
+    }
+}
 
 /// Packet counters for ExpressLane health monitoring.
 #[derive(Debug, Default, Clone, Copy)]
@@ -207,10 +270,14 @@ pub(crate) struct Expresslane<AppState: Send> {
     pub(crate) inbound_strikes: u8,
     /// Outbound loss strike bucket; +1 per bad window, -1 per good one
     pub(crate) outbound_strikes: u8,
+    pub(crate) inbound_last_bad: Option<Instant>,
+    pub(crate) outbound_last_bad: Option<Instant>,
     /// Consecutive health windows where the local provider failed to read
     pub(crate) missing_local_readings: u8,
     /// Consecutive health windows where the peer's keepalive payload carried no reading
     pub(crate) missing_peer_reports: u8,
+    /// Rejected inbound frames since the last one that decrypted
+    pub(crate) rx_stall: RxStall,
     /// Wire-level crypto engine (encrypt/decrypt/serialize)
     pub(crate) data: ExpresslaneData,
     /// Callback invoked on session key updates so the application can
@@ -249,8 +316,11 @@ impl<AppState: Send> Expresslane<AppState> {
             last_snapshot_recv: 0,
             inbound_strikes: 0,
             outbound_strikes: 0,
+            inbound_last_bad: None,
+            outbound_last_bad: None,
             missing_local_readings: 0,
             missing_peer_reports: 0,
+            rx_stall: RxStall::default(),
             data: ExpresslaneData::new(ExpresslaneVersion::Unknown),
             cb,
             send_offloaded,
@@ -458,6 +528,114 @@ mod tests {
 
         assert!(xp.rotation_outstanding());
         assert_eq!(xp.rotate_now_gate(), RotateGate::Degraded);
+    }
+
+    const STALL_FRAMES: u32 = EXPRESSLANE_RX_STALL_MIN_FRAMES;
+    const STALL_DURATION: Duration = Duration::from_secs(EXPRESSLANE_RX_STALL_MIN_SECONDS as u64);
+
+    /// Reject `frames` frames spread over `over`; true if any completed a stall.
+    fn reject_spread(stall: &mut RxStall, from: Instant, frames: u32, over: Duration) -> bool {
+        let mut stalled = false;
+        for i in 0..frames {
+            stalled |= stall.rejected(from + over * i / (frames.max(2) - 1));
+        }
+        stalled
+    }
+
+    #[test]
+    fn stall_is_reported_once_frames_and_seconds_are_both_met() {
+        let mut stall = RxStall::default();
+        let t0 = Instant::now();
+
+        assert!(!reject_spread(
+            &mut stall,
+            t0,
+            STALL_FRAMES - 1,
+            STALL_DURATION
+        ));
+        assert!(stall.rejected(t0 + STALL_DURATION));
+    }
+
+    #[test]
+    fn many_rejections_in_a_short_time_are_not_a_stall() {
+        let mut stall = RxStall::default();
+        let short = STALL_DURATION - Duration::from_millis(1001);
+
+        assert!(!reject_spread(
+            &mut stall,
+            Instant::now(),
+            100 * STALL_FRAMES,
+            short
+        ));
+    }
+
+    #[test]
+    fn few_rejections_over_a_long_time_are_not_a_stall() {
+        let mut stall = RxStall::default();
+
+        assert!(!reject_spread(
+            &mut stall,
+            Instant::now(),
+            STALL_FRAMES - 1,
+            10 * STALL_DURATION
+        ));
+    }
+
+    #[test]
+    fn a_decrypted_frame_starts_the_run_over() {
+        let mut stall = RxStall::default();
+        let t0 = Instant::now();
+
+        reject_spread(&mut stall, t0, STALL_FRAMES - 1, STALL_DURATION);
+        stall.decrypted();
+        assert!(!stall.rejected(t0 + STALL_DURATION));
+
+        let t1 = t0 + STALL_DURATION;
+        assert!(!reject_spread(
+            &mut stall,
+            t1,
+            STALL_FRAMES - 2,
+            STALL_DURATION
+        ));
+        assert!(stall.rejected(t1 + STALL_DURATION));
+    }
+
+    #[test]
+    fn a_burst_long_after_a_stray_frame_is_not_a_stall() {
+        let mut stall = RxStall::default();
+        let t0 = Instant::now();
+        assert!(!stall.rejected(t0));
+
+        let later = t0 + Duration::from_secs(3600);
+        let within = Duration::from_millis(999);
+        assert!(!reject_spread(
+            &mut stall,
+            later,
+            100 * STALL_FRAMES,
+            within
+        ));
+    }
+
+    #[test]
+    fn rejected_frames_far_apart_are_a_stall() {
+        let mut stall = RxStall::default();
+        let t0 = Instant::now();
+        let apart = Duration::from_secs(30);
+
+        for i in 0..STALL_FRAMES - 1 {
+            assert!(!stall.rejected(t0 + apart * i));
+        }
+        assert!(stall.rejected(t0 + apart * (STALL_FRAMES - 1)));
+    }
+
+    #[test]
+    fn a_reported_stall_starts_the_run_over() {
+        let mut stall = RxStall::default();
+        let t0 = Instant::now();
+        reject_spread(&mut stall, t0, STALL_FRAMES - 1, STALL_DURATION);
+        assert!(stall.rejected(t0 + STALL_DURATION));
+
+        assert!(!stall.rejected(t0 + STALL_DURATION));
     }
 
     /// Regression: a periodic rotation on a degraded session, still inside
