@@ -27,7 +27,7 @@ bitfield-struct = "0.13.0"
 bytes.workspace = true
 delegate.workspace = true
 lightway-expresslane = { version = "0.1.0", path = "../lightway-expresslane" }
-lru = "0.18.0"
+lru = "0.19.0"
 metrics.workspace = true
 more-asserts.workspace = true
 num_enum = "0.7.0"
