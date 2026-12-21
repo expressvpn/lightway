@@ -1,38 +1,47 @@
-// TODO:
-// schemars supports chorno,
-// Do we really need a Duration wrapper for humantime, which is another wrapper from chorno
+use jiff::{SignedDuration, Span, SpanRelativeTo};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_with::{DisplayFromStr, serde_as};
+use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 /// Wrapper for compatibility with clap
-#[serde_as]
-#[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Duration(#[serde_as(as = "DisplayFromStr")] humantime::Duration);
+#[derive(Copy, Clone, PartialEq, Eq, SerializeDisplay, DeserializeFromStr)]
+pub struct Duration(SignedDuration);
+
+/// Parse a duration such as `1h 30m` or `100ms`, taking a day as 24 hours.
+pub(crate) fn parse(s: &str) -> Result<SignedDuration, jiff::Error> {
+    let duration = s
+        .parse::<Span>()?
+        .to_duration(SpanRelativeTo::days_are_24_hours())?;
+    if duration.is_negative() {
+        return Err(jiff::Error::from_args(format_args!(
+            "negative duration is not allowed"
+        )));
+    }
+    Ok(duration)
+}
 
 impl std::fmt::Display for Duration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        write!(f, "{:#}", self.0)
     }
 }
 
 impl std::fmt::Debug for Duration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        std::fmt::Display::fmt(self, f)
     }
 }
 
 impl From<Duration> for std::time::Duration {
     fn from(d: Duration) -> Self {
-        d.0.into()
+        d.0.unsigned_abs()
     }
 }
 
 impl std::str::FromStr for Duration {
-    type Err = humantime::DurationError;
+    type Err = jiff::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(Duration(s.parse::<humantime::Duration>()?))
+        Ok(Duration(parse(s)?))
     }
 }
 
@@ -44,7 +53,7 @@ impl Duration {
 
     /// Build from std duration
     pub fn from_std_duration(duration: std::time::Duration) -> Self {
-        Duration(duration.into())
+        Duration(SignedDuration::try_from(duration).unwrap_or(SignedDuration::MAX))
     }
 }
 
@@ -53,7 +62,7 @@ pub fn custom_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sch
     let mut schema = String::json_schema(generator);
     schema.insert(
         "pattern".into(),
-        "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h|d|w|M) ?)+$".into(),
+        "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h|d|w) ?)+$".into(),
     );
     schema
 }
@@ -75,7 +84,7 @@ mod tests {
     #[test]
     fn valid_duration_inputs() {
         let re = Regex::new(&get_pattern()).unwrap();
-        for s in &["1ns", "1us", "1ms", "1s", "1m", "1h", "1d", "1w", "1M"] {
+        for s in &["1ns", "1us", "1ms", "1s", "1m", "1h", "1d", "1w"] {
             assert!(re.is_match(s), "expected valid: {s}");
         }
         for s in &["1.5s", "0.5ms", "2.25h", "10.0m"] {
@@ -107,7 +116,7 @@ mod tests {
             assert!(!re.is_match(s), "unit without number must not match: {s}");
         }
 
-        for s in &["1y", "1sec", "1min", "1hr", "1x"] {
+        for s in &["1y", "1M", "1sec", "1min", "1hr", "1x"] {
             assert!(!re.is_match(s), "unknown unit must not match: {s}");
         }
 
@@ -122,5 +131,24 @@ mod tests {
             !re.is_match("1 s"),
             "space between number and unit must not match"
         );
+    }
+
+    #[test]
+    fn parse_matches_humantime_format() {
+        use std::time::Duration as StdDuration;
+        for (s, secs) in [
+            ("100ms", 0.1),
+            ("1.5s", 1.5),
+            ("15m", 900.0),
+            ("2.25h", 8100.0),
+            ("1h 30m 10s", 5410.0),
+            ("2d6h", 194400.0),
+            ("1w 3d 12h", 907200.0),
+        ] {
+            let d: StdDuration = s.parse::<Duration>().unwrap().into();
+            assert_eq!(d, StdDuration::from_secs_f64(secs), "{s}");
+        }
+        assert_eq!("1h 30m".parse::<Duration>().unwrap().to_string(), "1h 30m");
+        assert!("-1s".parse::<Duration>().is_err());
     }
 }
