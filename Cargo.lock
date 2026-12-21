@@ -1931,7 +1931,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tun-rs",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1998,7 +1998,7 @@ dependencies = [
  "uniffi",
  "uuid",
  "windows-dpapi",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
