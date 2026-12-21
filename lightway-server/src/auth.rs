@@ -307,7 +307,7 @@ wwIDAQAB
 
         let key = match alg {
             Algorithm::RS256 => EncodingKey::from_rsa_pem(RSA_PRIV).unwrap(),
-            Algorithm::HS256 => EncodingKey::from_secret(b""),
+            Algorithm::HS256 => EncodingKey::from_secret(b"secret").unwrap(),
             _ => panic!("Unknown alg"),
         };
 
