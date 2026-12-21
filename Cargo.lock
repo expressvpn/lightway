@@ -922,7 +922,7 @@ checksum = "8a55ae0ea66831b3b723247bb90ec652458772f4fbe79dd329dd58678f41d78e"
 dependencies = [
  "heck",
  "indexmap 2.15.0",
- "itertools 0.15.0",
+ "itertools 0.13.0",
  "proc-macro-crate",
  "proc-macro2",
  "quote",
@@ -1615,9 +1615,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -2018,7 +2018,7 @@ dependencies = [
  "cfg_aliases",
  "delegate",
  "internet-checksum",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "lightway-app-utils",
  "lightway-boring",
  "lightway-expresslane",
