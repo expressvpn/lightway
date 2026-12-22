@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::wire::{ExpresslaneData, ExpresslaneKey, ExpresslaneVersion};
 use crate::{Event, SessionId};
 
-/// Data published when expresslane keys are updated.
+/// Data published when the expresslane keys or state change.
 #[derive(Debug)]
 pub struct ExpresslaneCbData {
     /// Self key
@@ -16,6 +16,9 @@ pub struct ExpresslaneCbData {
     pub peer_sockaddr: SocketAddr,
     /// Negotiated expresslane wire version
     pub version: ExpresslaneVersion,
+    /// Expresslane state. A consumer may hold the keys in any state, but
+    /// must send only while this is [`ExpresslaneState::Active`].
+    pub state: ExpresslaneState,
 }
 
 /// Callback trait for expresslane key updates.
@@ -29,8 +32,23 @@ pub struct ExpresslaneCbData {
 /// must not call back into the connection. Hand slow work to another
 /// thread.
 pub trait ExpresslaneCb<AppState> {
-    /// Called when expresslane keys are updated for a session.
+    /// Called when the expresslane keys, state, peer address or, on a
+    /// client, session id change.
     fn update(&self, session_id: SessionId, data: ExpresslaneCbData, state: &AppState);
+
+    /// The consumer sends the connection's expresslane data, so the connection
+    /// sends its own over DTLS. Read once, when the connection is built.
+    fn offloads_send(&self) -> bool {
+        false
+    }
+
+    /// The consumer receives the connection's expresslane data, so the
+    /// connection drops any that still reaches it. The consumer then has to
+    /// keep receiving with the last keys it was given, whatever the state,
+    /// until the connection ends. Read once, when the connection is built.
+    fn offloads_recv(&self) -> bool {
+        false
+    }
 
     /// Called for each [`Event`] the connection raises, with the session id
     /// it uses at that point, just before the event reaches the
@@ -57,6 +75,14 @@ pub(crate) const EXPRESSLANE_DEGRADE_STRIKES: u8 = 3;
 /// Consecutive health windows without a stats reading, in either direction,
 /// before the connection stops flying blind and degrades.
 pub(crate) const EXPRESSLANE_MISSING_STATS_LIMIT: u8 = 3;
+
+/// Longest wait between resends of a degrade notice, which go on until acked.
+pub(crate) const EXPRESSLANE_DEGRADE_NOTICE_MAX_WAIT: Duration = Duration::from_secs(10);
+
+/// Expresslane data from the peer that still decrypts this long after this
+/// side degraded, or had a degrade notice acked, was not in flight from
+/// before: the peer still sends it, and is told again.
+pub(crate) const EXPRESSLANE_DEGRADE_NOTICE_REPEAT_AFTER: Duration = Duration::from_secs(5);
 
 /// Packet counters for ExpressLane health monitoring.
 #[derive(Debug, Default, Clone, Copy)]
@@ -165,6 +191,10 @@ pub(crate) struct Expresslane<AppState: Send> {
     pub(crate) retransmit_count: u8,
     /// Last key rotation timestamp
     pub(crate) last_key_rotation: Option<Instant>,
+    /// The last key update of this side timed out, and none was acked since.
+    pub(crate) key_update_timed_out: bool,
+    /// When this side degraded, or last had a degrade notice acked.
+    pub(crate) degrade_settled_at: Option<Instant>,
     /// Peer's total packets sent as of the last received Pong
     pub(crate) prev_peer_sent: u64,
     /// Peer's total packets received as of the last received Pong
@@ -186,6 +216,10 @@ pub(crate) struct Expresslane<AppState: Send> {
     /// Callback invoked on session key updates so the application can
     /// propagate them to an external consumer.
     pub(crate) cb: Option<ExpresslaneCbType<AppState>>,
+    /// [`ExpresslaneCb::offloads_send`] of `cb`.
+    pub(crate) send_offloaded: bool,
+    /// [`ExpresslaneCb::offloads_recv`] of `cb`.
+    pub(crate) recv_offloaded: bool,
     /// External metrics provider
     pub(crate) metrics: Option<ExpresslaneMetricsType>,
     /// Interval between expresslane key rotations
@@ -199,12 +233,16 @@ impl<AppState: Send> Expresslane<AppState> {
         metrics: Option<ExpresslaneMetricsType>,
         keys_rotation_interval: Duration,
     ) -> Self {
+        let send_offloaded = cb.as_ref().is_some_and(|cb| cb.offloads_send());
+        let recv_offloaded = cb.as_ref().is_some_and(|cb| cb.offloads_recv());
         Self {
             state,
             config_counter: 0,
             resolved_config_counter: 0,
             retransmit_count: 0,
             last_key_rotation: None,
+            key_update_timed_out: false,
+            degrade_settled_at: None,
             prev_peer_sent: 0,
             prev_peer_recv: 0,
             last_snapshot_sent: 0,
@@ -215,6 +253,8 @@ impl<AppState: Send> Expresslane<AppState> {
             missing_peer_reports: 0,
             data: ExpresslaneData::new(ExpresslaneVersion::Unknown),
             cb,
+            send_offloaded,
+            recv_offloaded,
             metrics,
             keys_rotation_interval,
         }
@@ -234,7 +274,12 @@ impl<AppState: Send> Expresslane<AppState> {
 
     pub(crate) fn retransmit_wait_time(&self) -> Duration {
         const INITIAL_WAIT_TIME: Duration = Duration::from_millis(500);
-        INITIAL_WAIT_TIME * ((1 + self.retransmit_count) as u32)
+        INITIAL_WAIT_TIME * (1 + u32::from(self.retransmit_count))
+    }
+
+    pub(crate) fn degrade_notice_wait_time(&self) -> Duration {
+        self.retransmit_wait_time()
+            .min(EXPRESSLANE_DEGRADE_NOTICE_MAX_WAIT)
     }
 
     pub(crate) fn time_to_rotate_key(&self) -> bool {
@@ -317,6 +362,21 @@ mod tests {
             assert!(wait > prev, "attempt {attempt} did not back off: {wait:?}");
             prev = wait;
         }
+    }
+
+    #[test]
+    fn degrade_notice_wait_grows_to_its_limit_and_stays_there() {
+        let mut xp = expresslane();
+        assert_eq!(xp.degrade_notice_wait_time(), xp.retransmit_wait_time());
+
+        let mut prev = Duration::ZERO;
+        for attempt in 0..=u8::MAX {
+            xp.retransmit_count = attempt;
+            let wait = xp.degrade_notice_wait_time();
+            assert!(wait >= prev && wait <= EXPRESSLANE_DEGRADE_NOTICE_MAX_WAIT);
+            prev = wait;
+        }
+        assert_eq!(prev, EXPRESSLANE_DEGRADE_NOTICE_MAX_WAIT);
     }
 
     /// The rotation stamp is taken before the peer has acked. Clearing it on
