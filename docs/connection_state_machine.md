@@ -29,7 +29,7 @@ stateDiagram-v2
     state client_server_auth <<fork>>
         LinkUp --> client_server_auth
         client_server_auth --> ClientAuth: Client#colon; Begins authenticating
-        client_server_auth --> ServerAuth: Server#colon; Frame#colon;#colon;AuthRequest received
+        client_server_auth --> ServerAuth: Server#colon; Frame#colon;#colon;AuthRequest or AuthRequestWithExtensions received
 
     state ClientAuth {
         [*] --> Authenticating

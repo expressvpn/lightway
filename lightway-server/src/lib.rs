@@ -60,6 +60,16 @@ use crate::ip_manager::IpManager;
 use connection_manager::ConnectionManager;
 use io::outside::Server;
 
+fn debug_fmt_application_data(
+    data: &Option<&[u8]>,
+    f: &mut std::fmt::Formatter,
+) -> Result<(), std::fmt::Error> {
+    match data {
+        Some(data) => write!(f, "<{} bytes>", data.len()),
+        None => write!(f, "None"),
+    }
+}
+
 fn debug_fmt_plugin_list(
     list: &PluginFactoryList,
     f: &mut std::fmt::Formatter,
@@ -77,12 +87,56 @@ fn debug_pkt_codec_fac(
     }
 }
 
-#[derive(Debug)]
+/// Connection details passed to the [`ServerAuth`] `authorize_*` methods.
+///
+/// Build one with [`AuthState::new`]; new fields may be added.
+#[derive(educe::Educe)]
+#[educe(Debug)]
+#[non_exhaustive]
 pub struct AuthState<'a> {
     pub local_addr: &'a SocketAddr,
     pub peer_addr: &'a SocketAddr,
     pub internal_ip: &'a Option<Ipv4Addr>,
     pub tunnel_protocol_version: Option<Version>,
+    /// Application data the client sent with its auth request, if any.
+    /// It is self-reported and unauthenticated: never use it to decide
+    /// access. `Debug` shows only its length.
+    #[educe(Debug(method(debug_fmt_application_data)))]
+    pub auth_application_data: Option<&'a [u8]>,
+}
+
+impl<'a> AuthState<'a> {
+    /// An auth state with no tunnel protocol version and no
+    /// application data.
+    pub const fn new(
+        local_addr: &'a SocketAddr,
+        peer_addr: &'a SocketAddr,
+        internal_ip: &'a Option<Ipv4Addr>,
+    ) -> Self {
+        Self {
+            local_addr,
+            peer_addr,
+            internal_ip,
+            tunnel_protocol_version: None,
+            auth_application_data: None,
+        }
+    }
+
+    /// Set [`Self::tunnel_protocol_version`].
+    pub const fn with_tunnel_protocol_version(self, version: Option<Version>) -> Self {
+        Self {
+            tunnel_protocol_version: version,
+            ..self
+        }
+    }
+
+    /// Set [`Self::auth_application_data`].
+    pub const fn with_auth_application_data(self, data: Option<&'a [u8]>) -> Self {
+        Self {
+            auth_application_data: data,
+            ..self
+        }
+    }
 }
 
 struct AuthAdapter<SA: for<'a> ServerAuth<AuthState<'a>>>(SA);
@@ -95,17 +149,29 @@ impl<SA: for<'a> ServerAuth<AuthState<'a>>> ServerAuth<connection::ConnectionSta
         method: &AuthMethod,
         app_state: &mut connection::ConnectionState,
     ) -> ServerAuthResult {
+        self.authorize_with_application_data(method, None, app_state)
+    }
+
+    fn authorize_with_application_data(
+        &self,
+        method: &AuthMethod,
+        data: Option<&[u8]>,
+        app_state: &mut connection::ConnectionState,
+    ) -> ServerAuthResult {
         let tunnel_protocol_version = match method {
             AuthMethod::VersionedToken { version, .. } => Some(*version),
             _ => None,
         };
-        let mut auth_state = AuthState {
-            local_addr: &app_state.local_addr,
-            peer_addr: &app_state.peer_addr,
-            internal_ip: &app_state.internal_ip,
-            tunnel_protocol_version,
-        };
-        let authorized = self.0.authorize(method, &mut auth_state);
+        let mut auth_state = AuthState::new(
+            &app_state.local_addr,
+            &app_state.peer_addr,
+            &app_state.internal_ip,
+        )
+        .with_tunnel_protocol_version(tunnel_protocol_version)
+        .with_auth_application_data(data);
+        let authorized = self
+            .0
+            .authorize_with_application_data(method, data, &mut auth_state);
         if matches!(authorized, ServerAuthResult::Denied) {
             metrics::connection_rejected_access_denied();
         }
@@ -846,6 +912,93 @@ pub(crate) mod tests {
     }
 
     impl crate::io::inside::InsideIO for ScriptedInsideIO {}
+
+    mod auth_adapter {
+        use super::*;
+
+        /// The application data and tunnel protocol version one call saw.
+        type Seen = (Option<Vec<u8>>, Option<Version>);
+
+        /// Records what the inner auth saw.
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<Seen>>);
+
+        impl<'a> ServerAuth<AuthState<'a>> for Arc<Recorder> {
+            fn authorize_token(&self, _token: &str, state: &mut AuthState<'a>) -> ServerAuthResult {
+                self.0.lock().unwrap().push((
+                    state.auth_application_data.map(<[u8]>::to_vec),
+                    state.tunnel_protocol_version,
+                ));
+                ServerAuthResult::Denied
+            }
+        }
+
+        fn conn_state() -> connection::ConnectionState {
+            let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+            connection::ConnectionState::for_test(addr)
+        }
+
+        #[test]
+        fn passes_application_data_to_the_auth_state() {
+            let recorder = Arc::new(Recorder::default());
+            let adapter = AuthAdapter(recorder.clone());
+            let method = AuthMethod::VersionedToken {
+                version: Version::MAXIMUM,
+                token: "t".to_string(),
+            };
+
+            adapter.authorize_with_application_data(&method, Some(b"info"), &mut conn_state());
+            adapter.authorize(&method, &mut conn_state());
+
+            assert_eq!(
+                *recorder.0.lock().unwrap(),
+                [
+                    (Some(b"info".to_vec()), Some(Version::MAXIMUM)),
+                    (None, Some(Version::MAXIMUM)),
+                ]
+            );
+        }
+
+        /// An inner auth that only overrides the method with data.
+        #[derive(Default)]
+        struct DataOnly(Mutex<Vec<Option<Vec<u8>>>>);
+
+        impl<'a> ServerAuth<AuthState<'a>> for Arc<DataOnly> {
+            fn authorize_with_application_data(
+                &self,
+                _method: &AuthMethod,
+                data: Option<&[u8]>,
+                _state: &mut AuthState<'a>,
+            ) -> ServerAuthResult {
+                self.0.lock().unwrap().push(data.map(<[u8]>::to_vec));
+                ServerAuthResult::Denied
+            }
+        }
+
+        #[test]
+        fn passes_application_data_to_the_inner_auth_method() {
+            let inner = Arc::new(DataOnly::default());
+            let adapter = AuthAdapter(inner.clone());
+            let method = AuthMethod::Token {
+                token: "t".to_string(),
+            };
+
+            adapter.authorize_with_application_data(&method, Some(b"info"), &mut conn_state());
+            adapter.authorize(&method, &mut conn_state());
+
+            assert_eq!(*inner.0.lock().unwrap(), [Some(b"info".to_vec()), None]);
+        }
+
+        #[test]
+        fn auth_state_debug_shows_only_the_data_length() {
+            let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+            let state =
+                AuthState::new(&addr, &addr, &None).with_auth_application_data(Some(b"0123456789"));
+
+            assert!(format!("{state:?}").contains("auth_application_data: <10 bytes>"));
+            assert!(!format!("{state:?}").contains("0123456789"));
+        }
+    }
 
     pub(crate) fn test_ip_manager() -> Arc<IpManager<Arc<Connection>>> {
         let pool: Ipv4Net = "10.125.0.0/16".parse().unwrap();

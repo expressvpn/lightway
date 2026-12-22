@@ -5,7 +5,8 @@
 //! ## Authentication
 //!
 //! To authenticate, the client sends the server a
-//! [`Frame::AuthRequest`]. The server will reply with either
+//! [`Frame::AuthRequest`], or a [`Frame::AuthRequestWithExtensions`] to
+//! send application data with it. The server will reply with either
 //! [`Frame::AuthSuccessWithConfigV4`] or [`Frame::AuthFailure`].
 //!
 //! ## Communication
@@ -47,6 +48,7 @@ use rand::distr::{Distribution, StandardUniform};
 // A module for each frame type with a payload
 mod auth_failure;
 mod auth_request;
+mod auth_request_with_extensions;
 mod auth_success_with_config_ipv4;
 mod data;
 mod data_frag;
@@ -62,6 +64,7 @@ pub use auth_request::AuthMethod;
 
 pub(crate) use auth_failure::AuthFailure;
 pub(crate) use auth_request::AuthRequest;
+pub(crate) use auth_request_with_extensions::AuthRequestWithExtensions;
 pub(crate) use auth_success_with_config_ipv4::AuthSuccessWithConfigV4;
 pub(crate) use data::Data;
 pub(crate) use data_frag::DataFrag;
@@ -313,6 +316,8 @@ pub(crate) enum FrameKind {
     EncodingResponse = 19,
     /// Express Data
     ExpresslaneConfig = 20,
+    /// Authentication Request with typed extensions (client -> server only)
+    AuthRequestWithExtensions = 21,
 }
 
 /// Whether `frame`, one encoded Lightway frame, carries inside packets.
@@ -371,6 +376,8 @@ pub(crate) enum Frame<'data> {
     EncodingResponse(encoding_response::EncodingResponse),
     /// Expresslane config
     ExpresslaneConfig(expresslane_config::ExpresslaneConfig),
+    /// Authentication Request with typed extensions (client -> server only)
+    AuthRequestWithExtensions(auth_request_with_extensions::AuthRequestWithExtensions),
 }
 
 impl Frame<'_> {
@@ -391,6 +398,7 @@ impl Frame<'_> {
             Self::EncodingRequest(_) => FrameKind::EncodingRequest,
             Self::EncodingResponse(_) => FrameKind::EncodingResponse,
             Self::ExpresslaneConfig(_) => FrameKind::ExpresslaneConfig,
+            Self::AuthRequestWithExtensions(_) => FrameKind::AuthRequestWithExtensions,
         }
     }
 
@@ -431,6 +439,9 @@ impl Frame<'_> {
             FrameKind::ExpresslaneConfig => {
                 Self::ExpresslaneConfig(ExpresslaneConfig::try_from_wire(&mut buf)?)
             }
+            FrameKind::AuthRequestWithExtensions => {
+                Self::AuthRequestWithExtensions(AuthRequestWithExtensions::try_from_wire(&mut buf)?)
+            }
         };
 
         buf.commit(); // We've successfully parsed a frame, move the
@@ -460,6 +471,7 @@ impl Frame<'_> {
             Self::EncodingRequest(er) => er.append_to_wire(buf),
             Self::EncodingResponse(er) => er.append_to_wire(buf),
             Self::ExpresslaneConfig(conf) => conf.append_to_wire(buf),
+            Self::AuthRequestWithExtensions(auth) => auth.append_to_wire(buf),
         }
     }
 }
@@ -580,6 +592,7 @@ mod test_frame_kind {
     #[test_case(&[16, 0] => true)]
     #[test_case(&[17, 0] => true)]
     #[test_case(&[20, 0] => false)]
+    #[test_case(&[21, 0] => false)]
     #[test_case(&[13, 0] => false)]
     fn is_data_frame(frame: &[u8]) -> bool {
         super::is_data_frame(frame)
@@ -599,6 +612,8 @@ mod test_frame_kind {
     #[test_case(FrameKind::EncodedDataFrag => 17)]
     #[test_case(FrameKind::EncodingRequest => 18)]
     #[test_case(FrameKind::EncodingResponse => 19)]
+    #[test_case(FrameKind::ExpresslaneConfig => 20)]
+    #[test_case(FrameKind::AuthRequestWithExtensions => 21)]
     fn into_primitive(ty: FrameKind) -> u8 {
         ty.into()
     }
@@ -623,13 +638,14 @@ mod test_frame_kind {
     #[test_case(18 => FrameKind::EncodingRequest)]
     #[test_case(19 => FrameKind::EncodingResponse)]
     #[test_case(20 => FrameKind::ExpresslaneConfig)]
+    #[test_case(21 => FrameKind::AuthRequestWithExtensions)]
     fn try_from_primitive(b: u8) -> FrameKind {
         FrameKind::try_from(b).unwrap()
     }
 
     #[test]
     fn try_from_primitive_out_of_range() {
-        for b in 21..=255 {
+        for b in 22..=255 {
             assert!(FrameKind::try_from(b).is_err())
         }
     }
@@ -655,6 +671,7 @@ mod test_frame {
     #[test_case(Frame::DataFrag(DataFrag{ id: 0, offset: 0, more_fragments: true, data: Default::default() }) => FrameKind::DataFrag)]
     #[test_case(Frame::EncodingRequest(EncodingRequest{ id: 513, enable: true }) => FrameKind::EncodingRequest)]
     #[test_case(Frame::EncodingResponse(EncodingResponse{ id: 513, enable: true }) => FrameKind::EncodingResponse)]
+    #[test_case(Frame::AuthRequestWithExtensions(AuthRequestWithExtensions{ application_data: None, auth_method: auth_request::AuthMethod::Token{ token: Default::default() }}) => FrameKind::AuthRequestWithExtensions)]
     fn frame_kind(f: Frame) -> FrameKind {
         f.kind()
     }
@@ -674,6 +691,7 @@ mod test_frame {
     #[test_case(Frame::DataFrag(DataFrag{ id: 0x1234, offset: 0x5678, more_fragments: true, data: Bytes::from_static(b"fragmentary") }) => b"\x0f\x00\x0b\x12\x34\x2a\xcffragmentary".to_vec() ; "data frag")]
     #[test_case(Frame::EncodingRequest(EncodingRequest{ id: 513, enable: true}) => b"\x12\x00\x00\x00\x00\x00\x00\x02\x01\x01".to_vec(); "encoding request")]
     #[test_case(Frame::EncodingResponse(EncodingResponse{ id: 513, enable: true}) => b"\x13\x00\x00\x00\x00\x00\x00\x02\x01\x01".to_vec(); "encoding response")]
+    #[test_case(Frame::AuthRequestWithExtensions(AuthRequestWithExtensions{ application_data: Some(Bytes::from_static(b"app")), auth_method: auth_request::AuthMethod::VersionedToken{ version: crate::Version::MAXIMUM, token: "token".to_string() }}) => b"\x15\x01\x01\x00\x03app\x03\x01\x03\x00\x05token".to_vec(); "auth request with extensions")]
     fn into_wire(f: Frame) -> Vec<u8> {
         let mut buf = BytesMut::new();
         f.append_to_wire(&mut buf);
@@ -697,6 +715,7 @@ mod test_frame {
     #[test_case(b"\x11\x00\x0b\x12\x34\x2a\xcffragmentary"=> Frame::EncodedDataFrag(DataFrag{ id: 0x1234, offset: 0x5678, more_fragments: true, data: Bytes::from_static(b"fragmentary") }) ; "encoded data frag")]
     #[test_case(b"\x12\x00\x00\x00\x00\x00\x00\x02\x01\x01"=> Frame::EncodingRequest(EncodingRequest{id: 513, enable: true}) ; "encoding request")]
     #[test_case(b"\x13\x00\x00\x00\x00\x00\x00\x02\x02\x00"=> Frame::EncodingResponse(EncodingResponse{id: 514, enable: false}) ; "encoding response")]
+    #[test_case(b"\x15\x01\x01\x00\x03app\x03\x01\x03\x00\x05token" => Frame::AuthRequestWithExtensions(AuthRequestWithExtensions{ application_data: Some(Bytes::from_static(b"app")), auth_method: auth_request::AuthMethod::VersionedToken{ version: crate::Version::MAXIMUM, token: "token".to_string() }}); "auth request with extensions")]
     fn try_from_wire(buf: &'static [u8]) -> Frame<'static> {
         let mut buf = BytesMut::from(buf);
         let r = Frame::try_from_wire(&mut buf).unwrap();

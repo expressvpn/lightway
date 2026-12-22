@@ -95,6 +95,7 @@ pub struct MockTransport {
     closed: Arc<AtomicBool>,
     tick_interval: Arc<Mutex<Option<Duration>>>,
     ticks: Arc<AtomicUsize>,
+    max_frame_payload: usize,
 }
 
 impl MockTransport {
@@ -108,6 +109,16 @@ impl MockTransport {
             closed: Default::default(),
             tick_interval: Default::default(),
             ticks: Default::default(),
+            max_frame_payload: MAX_FRAME_PAYLOAD,
+        }
+    }
+
+    /// Report `max_frame_payload` instead of the payload at the
+    /// largest outside MTU.
+    pub fn with_max_frame_payload(self, max_frame_payload: usize) -> Self {
+        Self {
+            max_frame_payload,
+            ..self
         }
     }
 
@@ -133,7 +144,7 @@ impl Transport for MockTransport {
     }
 
     fn max_frame_payload(&self) -> usize {
-        MAX_FRAME_PAYLOAD
+        self.max_frame_payload
     }
 
     fn handshake(&mut self) -> PollResult<()> {
@@ -233,6 +244,7 @@ impl ClientTransportFactory for MockFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BuilderPredicates;
     use crate::{
         ClientContextBuilder, ClientIpConfig, CodecStatus, Connection, Delivery, Event,
         EventCallback, InsideIOSendCallback, InsideIpConfig, LightwayFeature, MAX_OUTSIDE_MTU,
@@ -240,6 +252,7 @@ mod tests {
         ServerAuthHandle, ServerAuthResult, ServerContextBuilder, ServerIpPool, State, TickType,
         Version, wire::AuthMethod,
     };
+    use bytes::Bytes;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -274,7 +287,28 @@ mod tests {
 
     struct Auth;
 
+    thread_local! {
+        /// The application data each auth request on this thread carried.
+        static AUTH_APPLICATION_DATA: std::cell::RefCell<Vec<Option<Vec<u8>>>> = const {
+            std::cell::RefCell::new(Vec::new())
+        };
+    }
+
+    fn take_auth_application_data() -> Vec<Option<Vec<u8>>> {
+        AUTH_APPLICATION_DATA.with_borrow_mut(std::mem::take)
+    }
+
     impl ServerAuth<()> for Auth {
+        fn authorize_with_application_data(
+            &self,
+            method: &AuthMethod,
+            data: Option<&[u8]>,
+            state: &mut (),
+        ) -> ServerAuthResult {
+            AUTH_APPLICATION_DATA.with_borrow_mut(|d| d.push(data.map(<[u8]>::to_vec)));
+            self.authorize(method, state)
+        }
+
         fn authorize(&self, method: &AuthMethod, _state: &mut ()) -> ServerAuthResult {
             match method {
                 AuthMethod::Token { .. } | AuthMethod::VersionedToken { .. } => {
@@ -411,18 +445,34 @@ mod tests {
     }
 
     fn pair(caps: TransportCaps) -> Pair {
-        pair_with(caps, None, 0, Vec::new())
+        pair_with(caps, PairOptions::default())
     }
 
-    /// `codecs` are the client and the server codecs. The first
-    /// `blocked_sends` client sends block. The first server handshakes
-    /// return `server_handshakes`.
-    fn pair_with(
-        caps: TransportCaps,
+    #[derive(Default)]
+    struct PairOptions {
+        /// The client and the server codecs.
         codecs: Option<(Arc<BlackHole>, Arc<BlackHole>)>,
+        /// The first `blocked_sends` client sends block.
         blocked_sends: usize,
+        /// What the first server handshakes return.
         server_handshakes: Vec<PollResult<()>>,
-    ) -> Pair {
+        /// Application data the client sends with its auth request.
+        auth_application_data: Option<Bytes>,
+        /// The client transport's largest frame payload.
+        max_frame_payload: Option<usize>,
+        /// The server's auth, instead of [`Auth`].
+        server_auth: Option<crate::ServerAuthArg<()>>,
+    }
+
+    fn pair_with(caps: TransportCaps, opts: PairOptions) -> Pair {
+        let PairOptions {
+            codecs,
+            blocked_sends,
+            server_handshakes,
+            auth_application_data,
+            max_frame_payload,
+            server_auth,
+        } = opts;
         let (client_io, server_io) = MockOutsideIo::pair();
         client_io.block_sends(blocked_sends);
         let client_tun = Arc::new(Tun::default());
@@ -440,7 +490,8 @@ mod tests {
             None => (None, None),
         };
 
-        let client_transport = MockTransport::new(caps);
+        let client_transport = MockTransport::new(caps)
+            .with_max_frame_payload(max_frame_payload.unwrap_or(MAX_FRAME_PAYLOAD));
         let client_tick_interval = client_transport.tick_interval();
         let client_ticks = client_transport.ticks();
         let client = ClientContextBuilder::new(
@@ -453,13 +504,17 @@ mod tests {
         .start_connect(client_io.clone(), MAX_OUTSIDE_MTU)
         .unwrap()
         .with_auth_token("LET ME IN")
+        .when_some(auth_application_data, |b, d| {
+            b.with_auth_application_data(d)
+        })
         .with_event_cb(Box::new(events))
         .with_inside_pkt_codec(client_codec)
         .connect(())
         .unwrap();
 
+        let server_auth = server_auth.unwrap_or_else(|| Arc::new(Auth));
         let server_ctx =
-            ServerContextBuilder::new(Arc::new(Auth), Arc::new(Pool), server_tun.clone(), tick)
+            ServerContextBuilder::new(server_auth, Arc::new(Pool), server_tun.clone(), tick)
                 .build()
                 .unwrap();
         let server = server_ctx
@@ -568,7 +623,14 @@ mod tests {
             Arc::new(BlackHole(AtomicBool::new(false))),
             Arc::new(BlackHole(AtomicBool::new(false))),
         );
-        let mut p = pair_with(LOSSY, Some(codecs), 0, Vec::new()).pump_to_online();
+        let mut p = pair_with(
+            LOSSY,
+            PairOptions {
+                codecs: Some(codecs),
+                ..Default::default()
+            },
+        )
+        .pump_to_online();
 
         p.client.set_encoding(true).unwrap();
         p.pump();
@@ -625,7 +687,13 @@ mod tests {
             Ok(Poll::Pending),
             Err(TransportError::new(false, "bad handshake packet")),
         ];
-        let mut p = pair_with(LOSSY, None, 0, handshakes);
+        let mut p = pair_with(
+            LOSSY,
+            PairOptions {
+                server_handshakes: handshakes,
+                ..Default::default()
+            },
+        );
         let mut bad = BytesMut::from(&[0xEE, 1, 2, 3][..]);
         let err = p
             .server
@@ -663,7 +731,13 @@ mod tests {
 
     #[test]
     fn control_frames_queue_behind_a_blocked_stream() {
-        let mut p = pair_with(RELIABLE, None, 1, Vec::new());
+        let mut p = pair_with(
+            RELIABLE,
+            PairOptions {
+                blocked_sends: 1,
+                ..Default::default()
+            },
+        );
         let server_inbox = p.server_io.inbox();
         assert!(
             server_inbox.lock().unwrap().is_empty(),
@@ -679,7 +753,13 @@ mod tests {
 
     #[test]
     fn a_blocked_lossy_packet_is_dropped() {
-        let mut p = pair_with(LOSSY, None, 1, Vec::new());
+        let mut p = pair_with(
+            LOSSY,
+            PairOptions {
+                blocked_sends: 1,
+                ..Default::default()
+            },
+        );
         let server_inbox = p.server_io.inbox();
         assert!(server_inbox.lock().unwrap().is_empty());
 
@@ -768,6 +848,118 @@ mod tests {
         assert_eq!(server_inbox.lock().unwrap().len(), 1);
         assert_eq!(p.client_ticks.load(Ordering::SeqCst), 1);
         p.pump_to_online();
+    }
+
+    fn app_data_pair(caps: TransportCaps, data: &'static [u8], max_frame: Option<usize>) -> Pair {
+        take_auth_application_data();
+        pair_with(
+            caps,
+            PairOptions {
+                auth_application_data: Some(Bytes::from_static(data)),
+                max_frame_payload: max_frame,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// The frame kinds of the frames waiting in `io`'s inbox.
+    fn frame_kinds(io: &MockOutsideIo) -> Vec<u8> {
+        io.inbox().lock().unwrap().iter().map(|f| f[0]).collect()
+    }
+
+    #[test]
+    fn auth_application_data_reaches_the_server_on_every_resend() {
+        let mut p = app_data_pair(LOSSY, b"info", None);
+        p.client.tick(TickType::ConnectionTick).unwrap();
+        assert_eq!(frame_kinds(&p.server_io), [21, 21]);
+        {
+            let inbox = p.server_io.inbox();
+            let inbox = inbox.lock().unwrap();
+            assert_eq!(inbox[0], inbox[1]);
+        }
+
+        p.pump_to_online();
+        assert_eq!(
+            take_auth_application_data(),
+            [Some(b"info".to_vec()), Some(b"info".to_vec())]
+        );
+    }
+
+    /// A server auth that implements only [`ServerAuth::authorize`].
+    struct AuthorizeOnly;
+
+    impl ServerAuth<()> for AuthorizeOnly {
+        fn authorize(&self, _method: &AuthMethod, _state: &mut ()) -> ServerAuthResult {
+            ServerAuthResult::Granted {
+                handle: Some(Box::new(Handle)),
+                tunnel_protocol_version: None,
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_auth_without_application_data_support_accepts_extensions() {
+        let p = pair_with(
+            LOSSY,
+            PairOptions {
+                auth_application_data: Some(Bytes::from_static(b"info")),
+                server_auth: Some(Arc::new(AuthorizeOnly)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(frame_kinds(&p.server_io), [21]);
+        p.pump_to_online();
+    }
+
+    #[test]
+    fn without_application_data_the_client_sends_a_plain_auth_request() {
+        take_auth_application_data();
+        let p = pair(LOSSY);
+        assert_eq!(frame_kinds(&p.server_io), [4]);
+        p.pump_to_online();
+        assert_eq!(take_auth_application_data(), [None]);
+    }
+
+    // "LET ME IN" as a versioned token is a 15-byte frame 4; with 4
+    // bytes of application data it is a 23-byte frame 21.
+    #[test_case::test_case(LOSSY, Some(23) => 21; "lossy at the limit")]
+    #[test_case::test_case(LOSSY, Some(22) => 4; "lossy one byte short")]
+    #[test_case::test_case(RELIABLE, Some(22) => 21; "a stream has no frame limit")]
+    fn application_data_is_sent_only_if_it_fits_one_record(
+        caps: TransportCaps,
+        max_frame: Option<usize>,
+    ) -> u8 {
+        let mut p = app_data_pair(caps, b"info", max_frame);
+        let kinds = frame_kinds(&p.server_io);
+        assert_eq!(kinds.len(), 1);
+
+        // The choice holds for every resend, and the client still connects.
+        if caps.is_lossy() {
+            p.client.tick(TickType::ConnectionTick).unwrap();
+            assert_eq!(frame_kinds(&p.server_io), [kinds[0], kinds[0]]);
+        }
+        p.pump_to_online();
+        kinds[0]
+    }
+
+    #[test]
+    fn application_data_over_the_auth_budget_falls_back_to_a_plain_auth_request() {
+        static BIG: [u8; 1350] = [0; 1350];
+        let p = app_data_pair(RELIABLE, &BIG, None);
+        assert_eq!(frame_kinds(&p.server_io), [4]);
+        p.pump_to_online();
+        assert_eq!(take_auth_application_data(), [None]);
+    }
+
+    #[test]
+    fn a_client_rejects_an_auth_request_with_extensions() {
+        let mut p = pair(LOSSY).pump_to_online();
+        let mut frame = BytesMut::from(&b"\x15\x00\x02\x00\x01x"[..]);
+        let err = p
+            .client
+            .outside_data_received(OutsidePacket::Wire(&mut frame))
+            .unwrap_err();
+        assert!(matches!(err, crate::ConnectionError::InvalidMode));
     }
 
     struct IdleTimer;

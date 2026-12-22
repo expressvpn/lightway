@@ -13,7 +13,7 @@ use crate::{
     context::ServerAuthArg,
     encapsulation::max_udp_payload,
     plugin::PluginFactoryError,
-    wire::SessionId,
+    wire::{AuthRequestWithExtensions, SessionId},
 };
 
 use super::{ConnectionError, ConnectionMode, NewConnectionArgs, PluginList};
@@ -51,6 +51,7 @@ pub struct ClientConnectionBuilder<AppState> {
     outside_mtu: usize,
     pmtud_base_mtu: Option<u16>,
     auth_method: Option<AuthMethod>,
+    auth_application_data: Option<Bytes>,
     client: ClientTransportArgs,
     event_cb: Option<EventCallbackArg>,
     max_fragment_map_entries: NonZeroU16,
@@ -77,6 +78,7 @@ impl<AppState: Send + 'static> ClientConnectionBuilder<AppState> {
             outside_io,
             outside_mtu,
             auth_method: None,
+            auth_application_data: None,
             client: ClientTransportArgs::default(),
             event_cb: None,
             max_fragment_map_entries: FragmentMap::DEFAULT_MAX_ENTRIES,
@@ -131,6 +133,27 @@ impl<AppState: Send + 'static> ClientConnectionBuilder<AppState> {
         let auth_method = AuthMethod::CustomCallback { data };
 
         self.with_auth(auth_method)
+    }
+
+    /// Send `data` alongside the auth method, in an auth request with
+    /// extensions. Lightway does not interpret `data`; the server
+    /// application receives it via
+    /// [`crate::ServerAuth::authorize_with_application_data`].
+    ///
+    /// The data is sent only if the request still fits: at most 1350
+    /// bytes after the frame kind (as for a plain auth request) and, on
+    /// datagram transports, one record at the configured outside MTU.
+    /// Otherwise the connection logs a warning and sends a plain auth
+    /// request without it; the caller is not told.
+    ///
+    /// There is no negotiation: only send it to servers that understand
+    /// auth requests with extensions. Older servers do not answer them,
+    /// so the connection does not come up.
+    pub fn with_auth_application_data(self, data: Bytes) -> Self {
+        Self {
+            auth_application_data: Some(data),
+            ..self
+        }
     }
 
     /// Sets the callback to notify events
@@ -216,6 +239,26 @@ impl<AppState: Send + 'static> ClientConnectionBuilder<AppState> {
             self.client,
         )?;
 
+        let auth_application_data = self.auth_application_data.filter(|data| {
+            let request = AuthRequestWithExtensions {
+                application_data: Some(data.clone()),
+                auth_method: auth_method.clone(),
+            };
+            let max_frame = transport
+                .caps()
+                .is_lossy()
+                .then(|| transport.max_frame_payload());
+            let fits = request.fits(max_frame);
+            if !fits {
+                tracing::warn!(
+                    application_data_len = data.len(),
+                    ?max_frame,
+                    "Auth application data does not fit, sending auth request without it"
+                );
+            }
+            fits
+        });
+
         tracing::info!("New Connection");
 
         Ok(Connection::new(NewConnectionArgs {
@@ -227,6 +270,7 @@ impl<AppState: Send + 'static> ClientConnectionBuilder<AppState> {
             session_id: SessionId::EMPTY,
             mode: ConnectionMode::Client {
                 auth_method,
+                auth_application_data,
                 ip_config_cb: self.ctx.ip_config,
             },
             rng: self.ctx.rng.clone(),

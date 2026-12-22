@@ -24,6 +24,8 @@ pub struct TestAuth {
     /// so integration tests can assert which auth variant the server
     /// actually received.
     last_method: Arc<Mutex<Option<AuthMethod>>>,
+    /// Captures the application data of the last auth request.
+    last_application_data: Arc<Mutex<Option<Vec<u8>>>>,
 }
 
 impl TestAuth {
@@ -32,9 +34,24 @@ impl TestAuth {
         let last_method = auth.last_method.clone();
         (auth, last_method)
     }
+
+    /// The application data of the last auth request, if it had any.
+    pub fn last_application_data(&self) -> Arc<Mutex<Option<Vec<u8>>>> {
+        self.last_application_data.clone()
+    }
 }
 
 impl ServerAuth<ConnectionTicker> for TestAuth {
+    fn authorize_with_application_data(
+        &self,
+        method: &AuthMethod,
+        data: Option<&[u8]>,
+        app_state: &mut ConnectionTicker,
+    ) -> ServerAuthResult {
+        *self.last_application_data.lock().unwrap() = data.map(<[u8]>::to_vec);
+        self.authorize(method, app_state)
+    }
+
     fn authorize(&self, method: &AuthMethod, app_state: &mut ConnectionTicker) -> ServerAuthResult {
         *self.last_method.lock().unwrap() = Some(method.clone());
         match method {
@@ -443,6 +460,8 @@ pub struct TestClientConfig<'a> {
     pub enable_expresslane: bool,
     pub use_versioned_token: bool,
     pub root_ca: RootCertificate<'a>,
+    pub outside_mtu: usize,
+    pub auth_application_data: Option<Bytes>,
 }
 
 pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
@@ -454,6 +473,8 @@ pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
         enable_expresslane,
         use_versioned_token,
         root_ca: ca_cert,
+        outside_mtu,
+        auth_application_data,
     } = config;
 
     let (tun, mut inside_rx) = ChannelTun::new();
@@ -493,8 +514,11 @@ pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
 
     let client = client
         .build()
-        .start_connect(sock.clone().into_io_send_callback(), MAX_OUTSIDE_MTU)
+        .start_connect(sock.clone().into_io_send_callback(), outside_mtu)
         .unwrap()
+        .when_some(auth_application_data, |b, data| {
+            b.with_auth_application_data(data)
+        })
         .when(use_versioned_token, |b| {
             b.with_auth_versioned_token("LET ME IN", Version::MAXIMUM)
         })

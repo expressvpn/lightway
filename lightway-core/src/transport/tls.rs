@@ -286,7 +286,8 @@ impl TlsServerFactory {
 /// The largest record for the outside packets of `args`. The
 /// encapsulation puts the wire header in front of each record.
 const fn record_size(args: &TransportArgs) -> usize {
-    args.max_udp_payload - crate::wire::Header::WIRE_SIZE
+    args.max_udp_payload
+        .saturating_sub(crate::wire::Header::WIRE_SIZE)
 }
 
 /// Default MTU size for DTLS payload (max DTLS record less DTLS overheads)
@@ -294,7 +295,8 @@ const fn record_size(args: &TransportArgs) -> usize {
 pub(crate) const fn max_dtls_mtu(outside_mtu: usize) -> usize {
     record_size(&TransportArgs {
         max_udp_payload: crate::encapsulation::max_udp_payload(outside_mtu),
-    }) - MAX_DTLS_HEADER_SIZE
+    })
+    .saturating_sub(MAX_DTLS_HEADER_SIZE)
 }
 
 /// D/TLS is a UDP based protocol and requires the application
@@ -395,7 +397,7 @@ impl Transport for TlsTransport {
     }
 
     fn max_frame_payload(&self) -> usize {
-        self.max_record_size - MAX_DTLS_HEADER_SIZE
+        self.max_record_size.saturating_sub(MAX_DTLS_HEADER_SIZE)
     }
 
     fn handshake(&mut self) -> PollResult<()> {
