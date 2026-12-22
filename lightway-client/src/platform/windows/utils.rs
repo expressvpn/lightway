@@ -37,7 +37,7 @@ pub fn get_interface_metric(if_index: u32) -> Result<u32, PlatformError> {
 
     // Windows sometimes returns routes which are not connected
     // Ignore those routes
-    if !ip_interface_row.Connected {
+    if ip_interface_row.Connected == 0 {
         tracing::warn!("Interface {} not connected", if_index);
         return Err(PlatformError::InterfaceNotConnected);
     }

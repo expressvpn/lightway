@@ -27,7 +27,7 @@ bitfield-struct = "0.13.0"
 bytes.workspace = true
 delegate.workspace = true
 lightway-expresslane = { version = "0.1.0", path = "../lightway-expresslane" }
-lru = "0.18.0"
+lru = "0.19.0"
 metrics.workspace = true
 more-asserts.workspace = true
 num_enum = "0.7.0"
@@ -50,7 +50,7 @@ cfg_aliases = "0.2.1"
 async-trait.workspace = true
 cfg-if = "1.0.4"
 internet-checksum.workspace = true
-itertools = "0.15.0"
+itertools = "0.16.0"
 lightway-app-utils.workspace = true
 mockall = "0.15.0"
 pem = "4.0.0"
