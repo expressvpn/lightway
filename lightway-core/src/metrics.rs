@@ -57,7 +57,7 @@ pub(crate) fn connection_alloc_frag_map() {
     METRIC_CONNECTION_ALLOC_FRAG_MAP.increment(1);
 }
 
-/// TLS library returned [`crate::tls::Poll::AppData`] which is not expected with
+/// TLS library returned `AppData` which is not expected with
 /// TLS/DTLS 1.3
 pub(crate) fn tls_appdata(tls_version: &ProtocolVersion) {
     counter!(METRIC_TLS_APPDATA, TLS_PROTOCOL_VERSION_LABEL => tls_version.as_str()).increment(1);

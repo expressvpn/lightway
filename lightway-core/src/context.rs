@@ -512,6 +512,7 @@ mod tests {
 
     fn client_builder() -> ClientContextBuilder<()> {
         let transport = crate::TlsClientFactory::builder(
+            crate::TlsLibrary::default(),
             ConnectionType::Datagram,
             crate::RootCertificate::PemBuffer(include_bytes!("../../tests/certs/ca.crt")),
         )

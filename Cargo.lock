@@ -2008,7 +2008,6 @@ dependencies = [
  "async-trait",
  "bitfield-struct",
  "bytes",
- "cfg-if",
  "cfg_aliases",
  "delegate",
  "internet-checksum",

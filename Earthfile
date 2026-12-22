@@ -46,9 +46,9 @@ source:
     COPY --keep-ts deny.toml ./
     COPY --keep-ts --dir lightway-core lightway-boring lightway-expresslane lightway-app-utils lightway-client uniffi-bindgen lightway-server tests ./
 
-# build-wolfssl runs cargo to build native binaries for the host platform with the wolfssl backend.
+# build runs cargo to build native binaries for the host platform with the default features.
 # You may use `--platform linux/[amd64|arm64]` to override the host platform, to natively compile in emulation.
-build-wolfssl:
+build:
     FROM +source
 
     DO lib-rust+CARGO --args="build --release --features io-uring" --output="release/lightway-(client|server)$"
@@ -64,32 +64,12 @@ build-boringssl:
     SAVE ARTIFACT ./target/release/lightway-client AS LOCAL ./target/release/
     SAVE ARTIFACT ./target/release/lightway-server AS LOCAL ./target/release/
 
-# build-backend builds client/server with a specified TLS backend, used by the e2e test containers.
-build-backend:
-    FROM +source
-    ARG --required BACKEND
-    ARG EXTRA_FEATURES=""
-    LET client_features = "$BACKEND"
-    LET server_features = "$BACKEND"
-    IF [ -n "$EXTRA_FEATURES" ]
-        SET client_features = "$client_features,$EXTRA_FEATURES"
-        SET server_features = "$server_features,$EXTRA_FEATURES"
-    END
-    DO lib-rust+CARGO \
-        --args="build --release -p lightway-client --no-default-features --features $client_features" \
-        --output="release/lightway-client$"
-    DO lib-rust+CARGO \
-        --args="build --release -p lightway-server --no-default-features --features $server_features" \
-        --output="release/lightway-server$"
-    SAVE ARTIFACT ./target/release/lightway-client
-    SAVE ARTIFACT ./target/release/lightway-server
-
 build-cross-arm64-wolfssl:
     FROM +source
     LET target = "aarch64-unknown-linux-gnu"
     ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc"
 
-    DO lib-rust+CARGO --args="build --release --features io-uring --target=$target" --output="$target/release/lightway-(client|server)$"
+    DO lib-rust+CARGO --args="build --release --no-default-features --features io-uring,wolfssl --target=$target" --output="$target/release/lightway-(client|server)$"
 
     SAVE ARTIFACT ./target/$target/release/lightway-client AS LOCAL ./target/$target/release/
     SAVE ARTIFACT ./target/$target/release/lightway-server AS LOCAL ./target/$target/release/
@@ -131,15 +111,15 @@ build-cross-riscv64-wolfssl:
     LET target = "riscv64gc-unknown-linux-gnu"
     ENV CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER="riscv64-linux-gnu-gcc"
 
-    DO lib-rust+CARGO --args="build --release --features io-uring --target=$target" --output="$target/release/lightway-(client|server)$"
+    DO lib-rust+CARGO --args="build --release --no-default-features --features io-uring,wolfssl --target=$target" --output="$target/release/lightway-(client|server)$"
 
     SAVE ARTIFACT ./target/$target/release/lightway-client AS LOCAL ./target/$target/release/
     SAVE ARTIFACT ./target/$target/release/lightway-server AS LOCAL ./target/$target/release/
 
-# test-wolfssl runs the unit/integration test suite with the wolfssl backend
-# (the workspace default), natively for the host platform.
+# test runs the unit/integration test suite with the default features,
+# natively for the host platform.
 # You may use `--platform linux/[amd64|arm64]` to override the host platform, to natively compile in emulation.
-test-wolfssl:
+test:
     FROM +source
 
     # Run all tests except privileged tests
@@ -184,10 +164,10 @@ test-cross-arm64-wolfssl:
 
     LET target = "aarch64-unknown-linux-gnu"
 
-    DO lib-rust+CARGO --args="test --target=$target -p lightway-core -p lightway-client -p lightway-server -p lightway-app-utils"
+    DO lib-rust+CARGO --args="test --target=$target -p lightway-core -p lightway-client -p lightway-server -p lightway-app-utils --no-default-features --features wolfssl"
 
     # Run only privileged tests with sudo permissions
-    RUN --privileged cargo test --package lightway-client --target=$target test_privileged -- --ignored
+    RUN --privileged cargo test --package lightway-client --target=$target --no-default-features --features wolfssl test_privileged -- --ignored
 
 # test-cross-riscv64-wolfssl cross-compiles to riscv64 with the wolfssl backend.
 test-cross-riscv64-wolfssl:
@@ -197,10 +177,10 @@ test-cross-riscv64-wolfssl:
 
     LET target = "riscv64gc-unknown-linux-gnu"
 
-    DO lib-rust+CARGO --args="test --target=$target -p lightway-core -p lightway-client -p lightway-server -p lightway-app-utils"
+    DO lib-rust+CARGO --args="test --target=$target -p lightway-core -p lightway-client -p lightway-server -p lightway-app-utils --no-default-features --features wolfssl"
 
     # Run only privileged tests with sudo permissions
-    RUN --privileged cargo test --package lightway-client --target=$target test_privileged -- --ignored
+    RUN --privileged cargo test --package lightway-client --target=$target --no-default-features --features wolfssl test_privileged -- --ignored
 
 # e2e-wolfssl runs all end-to-end tests with the wolfSSL backend, must be run with `--allow-privileged`
 e2e-wolfssl:
@@ -242,9 +222,8 @@ fmt:
 # lint runs cargo clippy on the source code
 lint:
     FROM +source
-    # Lint each TLS backend separately. The crate::tls abstraction requires
-    # exactly one of `wolfssl` or `boringssl` to be enabled, so we cannot
-    # rely on a single --no-default-features pass.
+    # Lint each build with one library. The default features include both
+    # libraries, and the cfg gates differ when only one is enabled.
     DO lib-rust+CARGO --args="clippy -p lightway-client --no-default-features --features wolfssl --all-targets -- -D warnings"
     DO lib-rust+CARGO --args="clippy -p lightway-client --no-default-features --features boringssl --all-targets -- -D warnings"
     # The point of lightway-expresslane is an offload engine that links no TLS
