@@ -276,7 +276,7 @@ impl Header {
 /// indicating the type of frame.
 // Needs repr(u8) in order to be able to convert to and from primitives
 #[repr(u8)]
-#[derive(Debug, PartialEq, TryFromPrimitive, IntoPrimitive)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, TryFromPrimitive, IntoPrimitive)]
 pub(crate) enum FrameKind {
     /// A No Op frame - it is dropped when received
     NoOp = 1,
