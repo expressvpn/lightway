@@ -78,6 +78,8 @@ struct FragmentedPacket {
     fragments: Vec<Fragment>,
     /// Bytes accepted into `fragments`.
     bytes: usize,
+    /// Wire fragments accepted into `fragments`.
+    chunks: usize,
     /// When the first fragment arrived, for the reassembly deadline.
     created: Instant,
 }
@@ -89,20 +91,28 @@ impl FragmentedPacket {
     /// Maximum bytes one reassembly may hold.
     const MAX_PACKET_BYTES: usize = u16::MAX as usize;
 
+    /// Maximum wire fragments one reassembly may hold.
+    const MAX_CHUNKS: usize = 64;
+
     fn new() -> Self {
         Self {
             fragments: Vec::with_capacity(4),
             bytes: 0,
+            chunks: 0,
             created: Instant::now(),
         }
     }
 
     fn update(&mut self, frag: wire::DataFrag) -> Result<()> {
+        if self.chunks == Self::MAX_CHUNKS {
+            return Err(FragmentMapError::TooManyFragments);
+        }
         self.bytes += frag.data.len();
         if self.bytes > Self::MAX_PACKET_BYTES {
             return Err(FragmentMapError::TooLarge);
         }
         self.insert_fragment(frag)?;
+        self.chunks += 1;
         Ok(())
     }
 
@@ -264,6 +274,8 @@ pub enum FragmentMapError {
     AfterLast,
     #[error("Reassembled packet is larger than a packet may be")]
     TooLarge,
+    #[error("Reassembly holds too many fragments")]
+    TooManyFragments,
 }
 
 pub(crate) type Result<T> = std::result::Result<T, FragmentMapError>;
@@ -783,6 +795,60 @@ mod tests {
         assert!(r.is_none(), "Encoded tail must not close the plain run");
         assert!(fmap.0.contains(&(id, wire::FrameKind::DataFrag)));
         assert!(fmap.0.contains(&(id, wire::FrameKind::EncodedDataFrag)));
+    }
+
+    /// Eight byte aligned offsets let a peer send fragments that are all
+    /// contiguous, so they merge into one run and the byte cap stays far
+    /// away. The fragment count is what bounds the receive buffers they
+    /// pin, and the scan each new fragment costs.
+    #[test]
+    fn reassembly_with_too_many_fragments_is_rejected() {
+        let id = 7;
+        let mut fmap = FragmentMap::new(FragmentMap::DEFAULT_MAX_ENTRIES);
+        let data: Bytes = vec![b'x'; 8].into();
+
+        for i in 0..FragmentedPacket::MAX_CHUNKS {
+            let r = fmap
+                .add_fragment(
+                    wire::DataFrag {
+                        id,
+                        offset: i * data.len(),
+                        more_fragments: true,
+                        data: data.clone(),
+                    },
+                    wire::FrameKind::DataFrag,
+                )
+                .unwrap();
+            assert!(r.is_none(), "Packet should be incomplete");
+        }
+
+        let fp = fmap
+            .0
+            .peek(&(id, wire::FrameKind::DataFrag))
+            .expect("entry is present");
+        assert_eq!(fp.fragments.len(), 1, "Every fragment merged into one run");
+        assert_eq!(
+            fp.bytes,
+            FragmentedPacket::MAX_CHUNKS * data.len(),
+            "Byte cap is nowhere near reached"
+        );
+
+        let e = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: FragmentedPacket::MAX_CHUNKS * data.len(),
+                    more_fragments: true,
+                    data: data.clone(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap_err();
+        assert!(matches!(e, FragmentMapError::TooManyFragments));
+        assert!(
+            !fmap.0.contains(&(id, wire::FrameKind::DataFrag)),
+            "Packet should be removed from cache"
+        );
     }
 
     /// A reassembly may not grow past the largest packet a peer can send,
