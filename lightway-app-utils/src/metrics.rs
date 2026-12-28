@@ -15,7 +15,7 @@ pub(crate) fn tun_iouring_rx_err() {
     METRIC_TUN_IOURING_RX_ERR.increment(1)
 }
 
-/// `Tun::recv_gso` returned a read shorter than a virtio header.
+/// `VnetTun::recv_gso` returned a read shorter than a virtio header.
 /// Treated as a no-op for the iteration; the kernel likely truncated.
 #[cfg(target_os = "linux")]
 pub(crate) fn tun_recv_gso_short_read() {

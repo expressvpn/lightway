@@ -18,8 +18,6 @@ use anyhow::{Context, Result, anyhow};
 use bytes::BytesMut;
 use bytesize::ByteSize;
 use futures::{FutureExt, future::BoxFuture, stream::FuturesUnordered};
-#[cfg(linux)]
-pub use io::inside::InsideIORecvGso;
 pub use io::inside::{InsideIO, InsideIORecv};
 use io::outside::OutsideIO;
 use keepalive::Keepalive;
@@ -1240,7 +1238,8 @@ pub async fn inside_io_task<ExtAppState: Send + Sync>(
 #[cfg(linux)]
 pub async fn inside_io_task_gso<ExtAppState: Send + Sync>(
     conn: Arc<Mutex<Connection<ConnectionState<ExtAppState>>>>,
-    inside_io: Arc<dyn io::inside::InsideIORecvGso<ExtAppState>>,
+    inside_io: Arc<dyn InsideIO<ExtAppState>>,
+    tun: lightway_app_utils::VnetTun,
     tun_dns_ip: Ipv4Addr,
     keepalive: Keepalive,
     keepalive_config: KeepaliveConfig,
@@ -1258,7 +1257,7 @@ pub async fn inside_io_task_gso<ExtAppState: Send + Sync>(
     loop {
         buf.clear();
         buf.reserve(initial_cap);
-        let (_, hdr) = match inside_io.recv_gso(&mut buf).await {
+        let (_, hdr) = match tun.recv_gso(&mut buf).await {
             IOCallbackResult::Ok(pair) => pair,
             IOCallbackResult::WouldBlock => continue, // Spuriously failed to read, keep waiting
             IOCallbackResult::Err(err) => {
@@ -2068,12 +2067,13 @@ pub async fn connect<
     let mut inside_io_loop: JoinHandle<anyhow::Result<()>> = cfg_select! {
         linux => {
             if config.enable_tun_offload {
-                let gso_io = inside_io.clone().as_gso().context(
+                let tun = inside_io.vnet().context(
                     "enable_tun_offload is set but the inside IO backend does not support GSO offload",
                 )?;
                 tokio::spawn(inside_io_task_gso(
                     conn.clone(),
-                    gso_io,
+                    inside_io.clone(),
+                    tun,
                     config.tun_dns_ip,
                     keepalive.clone(),
                     keepalive_config,
@@ -2342,9 +2342,9 @@ fn validate_client_config<
         return Err(anyhow!("At least one server should be specified"));
     }
 
-    // The io-uring inside backend cannot supply a GSO device
-    // (`supports_gso()` is always false), so `as_gso()` would return `None`
-    // and `connect()` would hard-fail. Reject the combination up front.
+    // The io-uring inside backend has no offload support, so `vnet()` would
+    // return `None` and `connect()` would hard-fail. Reject the combination
+    // up front.
     #[cfg(all(linux, feature = "io-uring"))]
     if config.enable_tun_offload && config.enable_tun_iouring {
         return Err(anyhow!(

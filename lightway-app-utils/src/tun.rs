@@ -29,6 +29,8 @@ pub use config::TunConfig;
 pub use device::TunDevice;
 #[cfg(feature = "io-uring")]
 use iouring::TunIoUring;
+#[cfg(linux)]
+pub use vnet::VnetTun;
 
 /// A TUN device and the backend that moves packets through it.
 ///
@@ -96,6 +98,19 @@ impl Tun {
         &self.device
     }
 
+    /// Offload reads and writes, if the backend and the device support them.
+    ///
+    /// Anything that only works with offload is a method of [`VnetTun`], so
+    /// other backends don't have to mention it.
+    #[cfg(linux)]
+    pub fn vnet(&self) -> Option<VnetTun> {
+        match &self.io {
+            TunIo::Direct => VnetTun::new(self.device.clone()),
+            #[cfg(feature = "io-uring")]
+            TunIo::IoUring(_) => None,
+        }
+    }
+
     /// Recv a packet from `Tun` into `buf`.
     ///
     /// On success, `buf` holds the packet bytes and `buf.len()` equals the
@@ -136,64 +151,12 @@ impl Tun {
         }
     }
 
-    /// Recv a GSO frame from `Tun` into `buf`, stripping and decoding the
-    /// leading `virtio_net_hdr`.
-    ///
-    /// On success `buf` holds the IP payload (header already advanced past)
-    /// and the returned tuple is `(buf.len(), hdr)`. Short reads and headers
-    /// that fail to decode are reported as [`IOCallbackResult::WouldBlock`] so
-    /// the caller's recv loop retries instead of treating them as hard errors.
-    #[cfg(target_os = "linux")]
-    pub async fn recv_gso(
-        &self,
-        buf: &mut BytesMut,
-    ) -> IOCallbackResult<(usize, lightway_core::VirtioNetHdr)> {
-        match &self.io {
-            TunIo::Direct => self.device.recv_gso(buf).await,
-            #[cfg(feature = "io-uring")]
-            TunIo::IoUring(_) => {
-                IOCallbackResult::Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-            }
-        }
-    }
-
-    /// Whether this Tun supports GSO reads/writes. Only the direct
-    /// backend, opened with [`TunConfig::offload`], does.
-    #[cfg(linux)]
-    pub fn supports_gso(&self) -> bool {
-        match &self.io {
-            TunIo::Direct => self.device.supports_gso(),
-            #[cfg(feature = "io-uring")]
-            TunIo::IoUring(_) => false,
-        }
-    }
-
     /// Send a packet to `Tun`
     pub fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
         match &self.io {
             TunIo::Direct => self.device.try_send(buf),
             #[cfg(feature = "io-uring")]
             TunIo::IoUring(t) => t.try_send(buf),
-        }
-    }
-
-    /// Send a packet with an explicit virtio header (e.g. a TSO
-    /// superpacket assembled by userspace GRO). Requires the device to
-    /// have been opened with offload ([`TunConfig::offload`]). Only the
-    /// direct backend supports this; the `IoUring` backend reports
-    /// [`std::io::ErrorKind::Unsupported`].
-    #[cfg(target_os = "linux")]
-    pub fn try_send_gso(
-        &self,
-        buf: BytesMut,
-        hdr: &lightway_core::VirtioNetHdr,
-    ) -> IOCallbackResult<usize> {
-        match &self.io {
-            TunIo::Direct => self.device.try_send_gso(buf, hdr),
-            #[cfg(feature = "io-uring")]
-            TunIo::IoUring(_) => {
-                IOCallbackResult::Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-            }
         }
     }
 

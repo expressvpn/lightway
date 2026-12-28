@@ -18,6 +18,8 @@ use lightway_app_utils::Tun as AppUtilsTun;
 #[cfg(desktop)]
 use lightway_app_utils::TunConfig;
 #[cfg(linux)]
+use lightway_app_utils::VnetTun;
+#[cfg(linux)]
 use lightway_core::VirtioNetHdr;
 #[cfg(linux)]
 use lightway_core::gro::TcpGroTable;
@@ -26,14 +28,15 @@ use lightway_core::{
     ipv4_update_destination, ipv4_update_source,
 };
 
-#[cfg(linux)]
-use crate::io::inside::InsideIORecvGso;
 use crate::{ConnectionState, io::inside::InsideIORecv};
 
 pub struct Tun {
     tun: AppUtilsTun,
     ip: Ipv4Addr,
     dns_ip: Ipv4Addr,
+    /// Set when the device takes offload reads and writes
+    #[cfg(linux)]
+    vnet: Option<VnetTun>,
     #[cfg(linux)]
     gro: Gro,
 }
@@ -71,6 +74,8 @@ impl Tun {
 
     fn from_app_utils_tun(tun: AppUtilsTun, ip: Ipv4Addr, dns_ip: Ipv4Addr) -> Self {
         Tun {
+            #[cfg(linux)]
+            vnet: tun.vnet(),
             tun,
             ip,
             dns_ip,
@@ -91,7 +96,10 @@ impl Tun {
     /// through the GRO coalescer when a window is open.
     #[cfg(linux)]
     fn send_packet(&self, buf: BytesMut) -> IOCallbackResult<usize> {
-        self.gro.send(&self.tun, buf)
+        match &self.vnet {
+            Some(vnet) => self.gro.send(vnet, buf),
+            None => self.tun.try_send(buf),
+        }
     }
 
     /// Write one already-address-rewritten packet to the device. No
@@ -104,15 +112,11 @@ impl Tun {
 }
 
 /// The device writes the GRO coalescer performs. Implemented for
-/// [`AppUtilsTun`] in production; tests substitute a fake that records
+/// [`VnetTun`] in production; tests substitute a fake that records
 /// every write in call order, which is the only way to observe the
 /// ordering guarantee [`Gro::coalesce_send`] relies on.
 #[cfg(linux)]
 trait TunSend {
-    /// Whether the device negotiated `IFF_VNET_HDR`, i.e. whether it
-    /// can accept a segmentation-offload write at all.
-    fn supports_gso(&self) -> bool;
-
     /// Write one packet with no offload metadata.
     fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize>;
 
@@ -121,19 +125,15 @@ trait TunSend {
 }
 
 #[cfg(linux)]
-impl TunSend for AppUtilsTun {
+impl TunSend for VnetTun {
     // Spelled as associated-function calls so these forward to the
     // inherent methods and cannot recurse into the trait impl.
-    fn supports_gso(&self) -> bool {
-        AppUtilsTun::supports_gso(self)
-    }
-
     fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
-        AppUtilsTun::try_send(self, buf)
+        VnetTun::try_send(self, buf)
     }
 
     fn try_send_gso(&self, buf: BytesMut, hdr: &VirtioNetHdr) -> IOCallbackResult<usize> {
-        AppUtilsTun::try_send_gso(self, buf, hdr)
+        VnetTun::try_send_gso(self, buf, hdr)
     }
 }
 
@@ -163,13 +163,8 @@ impl Gro {
         }
     }
 
-    /// Open a coalescing window. A device without `IFF_VNET_HDR` could
-    /// not be handed a superpacket, so the window never opens there and
-    /// every send stays on the direct write path.
-    fn open(&self, tun: &impl TunSend) {
-        if !tun.supports_gso() {
-            return;
-        }
+    /// Open a coalescing window.
+    fn open(&self) {
         self.open.store(true, Ordering::Relaxed);
     }
 
@@ -297,36 +292,30 @@ impl<ExtAppState: Send + Sync> InsideIORecv<ExtAppState> for Tun {
     }
 
     #[cfg(linux)]
-    fn as_gso(self: Arc<Self>) -> Option<Arc<dyn InsideIORecvGso<ExtAppState>>> {
-        if self.tun.supports_gso() {
-            Some(self)
-        } else {
-            None
-        }
+    fn vnet(&self) -> Option<VnetTun> {
+        self.vnet.clone()
     }
 
     #[cfg(linux)]
     fn gro_open(&self) {
-        self.gro.open(&self.tun);
+        // Without offload the device can't take a superpacket, so the
+        // window never opens and every send is a direct write.
+        if self.vnet.is_some() {
+            self.gro.open();
+        }
     }
 
     #[cfg(linux)]
     fn gro_flush(&self) {
-        self.gro.flush(&self.tun);
+        if let Some(vnet) = &self.vnet {
+            self.gro.flush(vnet);
+        }
     }
 
     fn into_io_send_callback(
         self: Arc<Self>,
     ) -> InsideIOSendCallbackArg<ConnectionState<ExtAppState>> {
         self
-    }
-}
-
-#[cfg(linux)]
-#[async_trait]
-impl<ExtAppState: Send + Sync> InsideIORecvGso<ExtAppState> for Tun {
-    async fn recv_gso(&self, buf: &mut BytesMut) -> IOCallbackResult<(usize, VirtioNetHdr)> {
-        self.tun.recv_gso(buf).await
     }
 }
 
@@ -407,7 +396,6 @@ mod tests {
     /// write in call order, so relative ordering of superpacket and
     /// plain writes is observable.
     struct FakeTun {
-        supports_gso: bool,
         /// Results handed out in order; once drained every write
         /// succeeds with the byte count.
         results: Mutex<VecDeque<IOCallbackResult<usize>>>,
@@ -417,17 +405,8 @@ mod tests {
     impl FakeTun {
         fn new() -> Self {
             Self {
-                supports_gso: true,
                 results: Mutex::new(VecDeque::new()),
                 writes: Mutex::new(Vec::new()),
-            }
-        }
-
-        /// A device that never negotiated `IFF_VNET_HDR`.
-        fn without_gso() -> Self {
-            Self {
-                supports_gso: false,
-                ..Self::new()
             }
         }
 
@@ -465,10 +444,6 @@ mod tests {
     }
 
     impl TunSend for FakeTun {
-        fn supports_gso(&self) -> bool {
-            self.supports_gso
-        }
-
         fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
             self.record(Kind::Plain, &buf, VirtioNetHdr::default())
         }
@@ -576,20 +551,6 @@ mod tests {
         assert_eq!(tun.write(1).0, ack_bytes);
     }
 
-    /// `gro_open` is a no-op without `IFF_VNET_HDR`: a device that
-    /// cannot take a `virtio_net_hdr` write must never have a window
-    /// opened on it.
-    #[test]
-    fn gro_open_is_a_no_op_without_gso_support() {
-        let gro = Gro::new();
-        gro.open(&FakeTun::without_gso());
-        assert!(!gro.open.load(Ordering::Relaxed));
-
-        // Same call against a capable device does open the window.
-        gro.open(&FakeTun::new());
-        assert!(gro.open.load(Ordering::Relaxed));
-    }
-
     /// `gro_flush` empties *every* occupied slot, not just the first —
     /// a partial drain would strand segments until the next window
     /// closed, or forever.
@@ -597,7 +558,7 @@ mod tests {
     fn gro_flush_drains_every_occupied_slot() {
         let tun = FakeTun::new();
         let gro = Gro::new();
-        gro.open(&tun);
+        gro.open();
 
         // One pending two-segment batch per slot.
         for flow in 0..MAX_GRO_FLOWS {
@@ -656,7 +617,7 @@ mod tests {
             // The first write is the superpacket flush; it fails.
             let tun = FakeTun::with_results(vec![fail]);
             let gro = Gro::new();
-            gro.open(&tun);
+            gro.open();
 
             let seed = data(1234, 0);
             assert!(matches!(gro.send(&tun, seed), IOCallbackResult::Ok(_)));
@@ -683,7 +644,7 @@ mod tests {
         for fail in failures() {
             let tun = FakeTun::with_results(vec![fail]);
             let gro = Gro::new();
-            gro.open(&tun);
+            gro.open();
 
             for seq in [0, MSS as u32] {
                 assert!(matches!(

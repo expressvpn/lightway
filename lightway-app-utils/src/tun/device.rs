@@ -89,8 +89,8 @@ impl TunDevice {
         // false. Note this tracks TSO/USO capability, not IFF_VNET_HDR
         // framing: tun-rs runs TUNSETIFF first and leaves the flag set on a
         // later TUNSETOFFLOAD failure, so the fd keeps vnet framing while
-        // this flag says false. Harmless because supports_gso() returns this
-        // flag and the as_gso() startup check aborts before traffic moves.
+        // this flag says false. Harmless because Tun::vnet() then returns
+        // None and the startup check aborts before traffic moves.
         #[cfg(target_os = "linux")]
         let vnet_hdr = tun.tcp_gso();
 

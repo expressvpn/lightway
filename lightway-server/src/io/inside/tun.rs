@@ -1,6 +1,4 @@
 use crate::connection::ConnectionState;
-#[cfg(linux)]
-use crate::io::inside::InsideIORecvGso;
 use crate::{
     io::inside::{InsideIO, InsideIORecv, InsideIORecvBatch},
     metrics,
@@ -8,9 +6,9 @@ use crate::{
 use anyhow::Result;
 use async_trait::async_trait;
 use bytes::BytesMut;
+#[cfg(linux)]
+use lightway_app_utils::VnetTun;
 use lightway_app_utils::{Tun as AppUtilsTun, TunConfig};
-#[cfg(target_os = "linux")]
-use lightway_core::VirtioNetHdr;
 use lightway_core::{
     IOCallbackResult, InsideIOSendCallback, InsideIOSendCallbackArg, ipv4_update_source,
 };
@@ -65,12 +63,8 @@ impl InsideIORecv for Tun {
     }
 
     #[cfg(linux)]
-    fn as_gso(self: Arc<Self>) -> Option<Arc<dyn InsideIORecvGso>> {
-        if self.0.supports_gso() {
-            Some(self)
-        } else {
-            None
-        }
+    fn vnet(&self) -> Option<VnetTun> {
+        self.0.vnet()
     }
 
     fn into_io_send_callback(self: Arc<Self>) -> InsideIOSendCallbackArg<ConnectionState> {
@@ -91,23 +85,6 @@ impl InsideIORecvBatch for Tun {
                 IOCallbackResult::Ok(n)
             }
             e => e,
-        }
-    }
-}
-
-#[cfg(linux)]
-#[async_trait]
-impl InsideIORecvGso for Tun {
-    async fn recv_gso(&self, buf: &mut BytesMut) -> IOCallbackResult<(usize, VirtioNetHdr)> {
-        match self.0.recv_gso(buf).await {
-            IOCallbackResult::Ok((n, hdr)) => {
-                // Note: payload bytes (post-virtio-strip), not raw kernel
-                // bytes — see metrics::tun_to_client doc.
-                metrics::tun_to_client(n);
-                IOCallbackResult::Ok((n, hdr))
-            }
-            IOCallbackResult::WouldBlock => IOCallbackResult::WouldBlock,
-            IOCallbackResult::Err(e) => IOCallbackResult::Err(e),
         }
     }
 }

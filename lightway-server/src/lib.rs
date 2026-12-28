@@ -49,8 +49,6 @@ use tokio::{
 use tracing::info;
 
 pub use crate::connection::ConnectionState;
-#[cfg(linux)]
-pub use crate::io::inside::InsideIORecvGso;
 pub use crate::io::inside::{InsideIO, InsideIORecv, InsideIORecvBatch};
 pub use crate::io::outside::{OutsideIO, RecvMeta};
 
@@ -468,7 +466,7 @@ async fn inside_io_loop_batched(
 
 #[cfg(target_os = "linux")]
 async fn inside_io_loop_gso(
-    inside_io: Arc<dyn crate::io::inside::InsideIORecvGso>,
+    tun: lightway_app_utils::VnetTun,
     ip_manager: Arc<IpManager<Arc<Connection>>>,
     lightway_client_ip: Ipv4Addr,
 ) -> anyhow::Result<()> {
@@ -495,8 +493,13 @@ async fn inside_io_loop_gso(
         pkt.clear();
         pkt.reserve(initial_cap);
 
-        let (_, hdr) = match inside_io.recv_gso(&mut pkt).await {
-            IOCallbackResult::Ok(pair) => pair,
+        let hdr = match tun.recv_gso(&mut pkt).await {
+            IOCallbackResult::Ok((n, hdr)) => {
+                // Payload bytes (post-virtio-strip), not raw kernel bytes,
+                // see metrics::tun_to_client doc.
+                metrics::tun_to_client(n);
+                hdr
+            }
             IOCallbackResult::WouldBlock => continue,
             IOCallbackResult::Err(err) => {
                 break Err(anyhow!(err).context("InsideIO recv gso error"));
@@ -711,11 +714,11 @@ pub async fn server<SA: for<'a> ServerAuth<AuthState<'a>> + Sync + Send + 'stati
         if gso {
             cfg_select! {
                 linux => {
-                    let gso_io = inside_io.clone().as_gso().context(
+                    let tun = inside_io.vnet().context(
                         "enable_tun_offload is set but the inside IO backend does not support GSO offload",
                     )?;
                     tokio::spawn(inside_io_loop_gso(
-                        gso_io,
+                        tun,
                         ip_manager.clone(),
                         config.lightway_client_ip,
                     ))
