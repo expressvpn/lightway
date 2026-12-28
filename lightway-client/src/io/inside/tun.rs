@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::fd::BorrowedFd;
 #[cfg(linux)]
 use std::sync::{
     Mutex,
@@ -12,7 +14,9 @@ use async_trait::async_trait;
 use bytes::BytesMut;
 use pnet_packet::ipv4::Ipv4Packet;
 
-use lightway_app_utils::{Tun as AppUtilsTun, TunConfig};
+use lightway_app_utils::Tun as AppUtilsTun;
+#[cfg(desktop)]
+use lightway_app_utils::TunConfig;
 #[cfg(linux)]
 use lightway_core::VirtioNetHdr;
 #[cfg(linux)]
@@ -35,8 +39,21 @@ pub struct Tun {
 }
 
 impl Tun {
+    #[cfg(desktop)]
     pub async fn new(tun: &TunConfig, ip: Ipv4Addr, dns_ip: Ipv4Addr) -> Result<Self> {
         let tun = AppUtilsTun::direct(tun).await?;
+        Ok(Self::from_app_utils_tun(tun, ip, dns_ip))
+    }
+
+    /// Use a TUN descriptor that somebody else closes, such as the one a
+    /// mobile VPN service hands over. See [`AppUtilsTun::from_borrowed_fd`].
+    #[cfg(unix)]
+    pub fn from_borrowed_fd(
+        fd: BorrowedFd<'static>,
+        ip: Ipv4Addr,
+        dns_ip: Ipv4Addr,
+    ) -> Result<Self> {
+        let tun = AppUtilsTun::from_borrowed_fd(fd)?;
         Ok(Self::from_app_utils_tun(tun, ip, dns_ip))
     }
 

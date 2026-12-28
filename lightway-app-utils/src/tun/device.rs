@@ -1,24 +1,49 @@
 //! The TUN device itself: how it is opened and its interface properties.
 
+#[cfg(desktop)]
 use anyhow::Result;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd};
+use std::{
+    ops::Deref,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tun_rs::AsyncDevice;
+#[cfg(unix)]
+use tun_rs::BorrowedAsyncDevice;
 
+#[cfg(desktop)]
 use super::TunConfig;
+
+/// Who closes the TUN descriptor.
+///
+/// `AsyncDevice` closes it on drop. `BorrowedAsyncDevice` only stops
+/// polling it and leaves it open for whoever lent it.
+pub(super) enum Device {
+    Owned(AsyncDevice),
+    #[cfg(unix)]
+    Borrowed(BorrowedAsyncDevice<'static>),
+}
+
+impl Deref for Device {
+    type Target = AsyncDevice;
+
+    fn deref(&self) -> &AsyncDevice {
+        match self {
+            Device::Owned(device) => device,
+            #[cfg(unix)]
+            Device::Borrowed(device) => device,
+        }
+    }
+}
 
 /// Tun struct
 pub struct TunDirect {
-    pub(super) tun: Option<AsyncDevice>,
+    pub(super) tun: Device,
     pub(super) mtu: Arc<AtomicUsize>,
-    #[cfg(unix)]
-    fd: RawFd,
-    #[cfg(unix)]
-    close_fd_on_drop: bool,
     /// `IFF_VNET_HDR` enabled — sends must be prefixed with a 10-byte
     /// `virtio_net_hdr` (`size_of::<VirtioNetHdr>()`, the kernel's
     /// `TUNGETVNETHDRSZ` default), reads include it.
@@ -27,13 +52,53 @@ pub struct TunDirect {
 }
 
 impl TunDirect {
-    /// Create a new `Tun` struct
+    /// Create a new TUN interface from `config`
+    #[cfg(desktop)]
     pub fn new(config: &TunConfig) -> Result<Self> {
-        let tun_device = config.create_as_async()?;
-        #[cfg(unix)]
-        let fd = tun_device.as_raw_fd();
+        let device = Self::from_device(Device::Owned(config.create_as_async()?))?;
+
+        #[cfg(linux)]
+        if config.offload && !device.vnet_hdr {
+            tracing::warn!(
+                "TUN offload requested but the kernel did not negotiate IFF_VNET_HDR; \
+                 startup will fail; disable enable_tun_offload"
+            );
+        }
+
+        Ok(device)
+    }
+
+    /// Use an existing TUN descriptor and close it on drop.
+    ///
+    /// `fd` must be a TUN device, opened on Linux with `IFF_NO_PI` and
+    /// without `IFF_VNET_HDR`. It is also closed if this returns an error.
+    #[cfg(unix)]
+    pub fn from_owned_fd(fd: OwnedFd) -> std::io::Result<Self> {
+        // SAFETY: `OwnedFd` is open and exclusively ours. tun-rs takes
+        // over closing it, including when setup fails.
+        #[allow(unsafe_code)]
+        let device = unsafe { AsyncDevice::from_fd(fd.into_raw_fd()) }?;
+        Self::from_device(Device::Owned(device))
+    }
+
+    /// Use an existing TUN descriptor that somebody else closes, such as
+    /// the one a mobile VPN service hands over.
+    ///
+    /// `fd` must be a TUN device, opened on Linux with `IFF_NO_PI` and
+    /// without `IFF_VNET_HDR`. It stays open on drop, and also if this
+    /// returns an error. It is switched to non-blocking mode and left so.
+    #[cfg(unix)]
+    pub fn from_borrowed_fd(fd: BorrowedFd<'static>) -> std::io::Result<Self> {
+        // SAFETY: `BorrowedFd<'static>` stays open for as long as the
+        // device can exist, and tun-rs does not close a borrowed descriptor.
+        #[allow(unsafe_code)]
+        let device = unsafe { BorrowedAsyncDevice::borrow_raw(fd.as_raw_fd()) }?;
+        Self::from_device(Device::Borrowed(device))
+    }
+
+    fn from_device(tun: Device) -> std::io::Result<Self> {
         #[cfg(desktop)]
-        let mtu = tun_device.mtu()?;
+        let mtu = tun.mtu()?;
         // This currently is not supported for Android and IOS
         #[cfg(mobile)]
         let mtu: u16 = 1350;
@@ -47,26 +112,11 @@ impl TunDirect {
         // this flag says false. Harmless because supports_gso() returns this
         // flag and the as_gso() startup check aborts before traffic moves.
         #[cfg(target_os = "linux")]
-        let vnet_hdr = {
-            let negotiated = tun_device.tcp_gso();
-            if config.offload && !negotiated {
-                tracing::warn!(
-                    "TUN offload requested but the kernel did not negotiate IFF_VNET_HDR; \
-                     startup will fail; disable enable_tun_offload"
-                );
-            }
-            negotiated
-        };
-
-        let tun = Some(tun_device);
+        let vnet_hdr = tun.tcp_gso();
 
         Ok(TunDirect {
             tun,
             mtu: Arc::new(AtomicUsize::new(mtu.into())),
-            #[cfg(unix)]
-            fd,
-            #[cfg(unix)]
-            close_fd_on_drop: config.close_fd_on_drop,
             #[cfg(target_os = "linux")]
             vnet_hdr,
         })
@@ -82,7 +132,7 @@ impl TunDirect {
     pub fn set_mtu(&self, mtu: u16) -> std::io::Result<()> {
         #[cfg(desktop)]
         {
-            self.tun.as_ref().unwrap().set_mtu(mtu)?;
+            self.tun.set_mtu(mtu)?;
             self.mtu.store(mtu.into(), Ordering::Relaxed);
             Ok(())
         }
@@ -109,8 +159,7 @@ impl TunDirect {
     pub fn if_index(&self) -> std::io::Result<u32> {
         #[cfg(desktop)]
         {
-            let tun = self.tun.as_ref().unwrap();
-            tun.if_index()
+            self.tun.if_index()
         }
         #[cfg(mobile)]
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
@@ -120,8 +169,7 @@ impl TunDirect {
     pub fn name(&self) -> std::io::Result<String> {
         #[cfg(desktop)]
         {
-            let tun = self.tun.as_ref().unwrap();
-            tun.name()
+            self.tun.name()
         }
         #[cfg(mobile)]
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
@@ -131,25 +179,81 @@ impl TunDirect {
 #[cfg(unix)]
 impl AsRawFd for TunDirect {
     fn as_raw_fd(&self) -> RawFd {
-        self.fd
+        self.tun.as_raw_fd()
     }
 }
 
-#[cfg(unix)]
-impl IntoRawFd for TunDirect {
-    fn into_raw_fd(mut self) -> RawFd {
-        // Alters state to prevent drop from closing fd
-        self.close_fd_on_drop = false;
-        self.fd
-    }
-}
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixDatagram;
 
-#[cfg(unix)]
-impl Drop for TunDirect {
-    fn drop(&mut self) {
-        if !self.close_fd_on_drop {
-            let tun = self.tun.take().unwrap();
-            let _ = tun.into_raw_fd();
+    #[allow(unsafe_code)]
+    fn is_open(fd: RawFd) -> bool {
+        // SAFETY: F_GETFD only reads the descriptor's flags and is
+        // harmless on a closed descriptor.
+        unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+    }
+
+    /// Lend out `fd` the way a mobile platform does.
+    #[allow(unsafe_code)]
+    fn lend(fd: &impl AsRawFd) -> BorrowedFd<'static> {
+        // SAFETY: every test keeps `fd` alive until its device is dropped.
+        unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) }
+    }
+
+    #[tokio::test]
+    async fn failed_borrow_is_an_error_and_leaves_the_fd_open() {
+        let (not_a_tun, _peer) = UnixDatagram::pair().unwrap();
+        assert!(TunDirect::from_borrowed_fd(lend(&not_a_tun)).is_err());
+        assert!(is_open(not_a_tun.as_raw_fd()));
+    }
+
+    #[cfg(linux)]
+    mod real_tun {
+        use super::*;
+        use std::{fs::File, path::Path};
+
+        /// Open a TUN the way the platform does before lending it to us.
+        fn open_tun() -> File {
+            let tun = tun_rs::DeviceBuilder::new().build_sync().unwrap();
+            // SAFETY: `into_raw_fd` just gave up ownership of the descriptor.
+            #[allow(unsafe_code)]
+            unsafe {
+                std::os::fd::FromRawFd::from_raw_fd(tun.into_raw_fd())
+            }
+        }
+
+        #[tokio::test]
+        #[ignore = "Needs /dev/net/tun and CAP_NET_ADMIN"]
+        async fn test_privileged_borrowed_fd_outlives_the_device() {
+            let platform = open_tun();
+            let first = TunDirect::from_borrowed_fd(lend(&platform)).unwrap();
+
+            // The same descriptor can't be polled twice at once. Failing to
+            // borrow it again must not close it under the first device.
+            assert!(TunDirect::from_borrowed_fd(lend(&platform)).is_err());
+            assert!(is_open(platform.as_raw_fd()));
+
+            // The next connection reuses the platform's descriptor.
+            drop(first);
+            assert!(is_open(platform.as_raw_fd()));
+            TunDirect::from_borrowed_fd(lend(&platform)).unwrap();
+        }
+
+        #[tokio::test]
+        #[ignore = "Needs /dev/net/tun and CAP_NET_ADMIN"]
+        async fn test_privileged_owned_fd_is_closed_with_the_device() {
+            let device = TunDirect::from_owned_fd(open_tun().into()).unwrap();
+            // The kernel removes the interface with its last descriptor.
+            // Look for its index, because another test may already have
+            // reused the fd number or the interface name.
+            let path = Path::new("/sys/class/net")
+                .join(device.name().unwrap())
+                .join("ifindex");
+            let index = std::fs::read_to_string(&path).unwrap();
+            drop(device);
+            assert_ne!(std::fs::read_to_string(&path).ok(), Some(index));
         }
     }
 }

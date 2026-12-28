@@ -13,8 +13,7 @@ use futures::StreamExt;
 use futures::future::{FutureExt, OptionFuture, select_all};
 use futures::stream::{FusedStream, FuturesUnordered};
 use lightway_app_utils::{
-    ConnectionTicker, DplpmtudTimer, EventStream, EventStreamCallback, TunConfig,
-    connection_ticker_cb,
+    ConnectionTicker, DplpmtudTimer, EventStream, EventStreamCallback, connection_ticker_cb,
 };
 use lightway_core::TlsClientFactory;
 use lightway_core::{
@@ -24,7 +23,7 @@ use lightway_core::{
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::net::{TcpSocket, UdpSocket};
@@ -155,21 +154,25 @@ impl InsideIOSendCallback<ConnectionState<TunnelState>> for MobileInsideIo {
     }
 }
 
-async fn setup_tunnel_interface(
+fn setup_tunnel_interface(
     tun_fd: RawFd,
     local_ip: Ipv4Addr,
     dns_ip: Ipv4Addr,
 ) -> uniffi::Result<Arc<io::inside::Tun>> {
-    let mut tun_config = TunConfig::default();
+    if tun_fd < 0 {
+        bail!("Invalid tun file descriptor: {tun_fd}");
+    }
 
     // Tun device should not be closed on client exit, since the same tunnel will be
     // used by further connection
-    tun_config.raw_fd(tun_fd).close_fd_on_drop(false);
+    //
+    // SAFETY: `tun_fd` is not -1, and the platform that passed it in keeps
+    // it open while the client is running.
+    #[allow(unsafe_code)]
+    let tun_fd = unsafe { BorrowedFd::borrow_raw(tun_fd) };
 
     Ok(Arc::new(
-        io::inside::Tun::new(&tun_config, local_ip, dns_ip)
-            .await
-            .context("Tun creation")?,
+        io::inside::Tun::from_borrowed_fd(tun_fd, local_ip, dns_ip).context("Tun creation")?,
     ))
 }
 
@@ -189,7 +192,7 @@ pub(crate) async fn async_lightway_start(
     let server_len = servers.len();
     let tcp_connections_only = servers.iter().all(|s| s.mode.is_tcp());
 
-    let inside_io = setup_tunnel_interface(tun_fd, config.tun_local_ip, config.tun_dns_ip).await?;
+    let inside_io = setup_tunnel_interface(tun_fd, config.tun_local_ip, config.tun_dns_ip)?;
 
     let (_network_change_sender, mut network_change_receiver) = tokio::sync::mpsc::channel(1);
 

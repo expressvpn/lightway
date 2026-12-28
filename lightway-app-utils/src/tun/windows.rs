@@ -44,9 +44,8 @@ pub(super) fn disable_ipv4_dad(if_index: u32) -> std::io::Result<()> {
 
 impl Drop for TunDirect {
     fn drop(&mut self) {
-        let tun = self.tun.as_ref().unwrap();
-        for address in tun.addresses().unwrap() {
-            let _ = tun.remove_address(address);
+        for address in self.tun.addresses().unwrap() {
+            let _ = self.tun.remove_address(address);
         }
     }
 }

@@ -8,8 +8,7 @@ use super::TunDirect;
 impl TunDirect {
     /// Recv from Tun
     pub async fn recv_buf(&self, buf: &mut BytesMut) -> IOCallbackResult<usize> {
-        let tun = self.tun.as_ref().unwrap();
-        match tun.recv(buf).await {
+        match self.tun.recv(buf).await {
             // TODO: Check whether we can use poll
             // Getting spurious reads
             Ok(0) => IOCallbackResult::WouldBlock,
@@ -64,8 +63,7 @@ impl TunDirect {
             );
         }
 
-        let tun = self.tun.as_ref().unwrap();
-        Self::map_send_result(tun.try_send(&buf[..]))
+        Self::map_send_result(self.tun.try_send(&buf[..]))
     }
 
     /// Map the result of a TUN write onto an [`IOCallbackResult`], shared by

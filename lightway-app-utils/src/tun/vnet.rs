@@ -60,8 +60,6 @@ impl TunDirect {
         use bytes::Buf;
         use lightway_core::gso::VIRTIO_NET_HDR_LEN;
 
-        let tun = self.tun.as_ref().unwrap();
-
         // Read directly into the spare capacity. BytesMut's
         // spare_capacity_mut returns &mut [MaybeUninit<u8>] so there's
         // no zero-init pass on the hot path.
@@ -78,7 +76,7 @@ impl TunDirect {
         let raw =
             unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<u8>(), spare.len()) };
 
-        let n = match tun.recv(raw).await {
+        let n = match self.tun.recv(raw).await {
             Ok(0) => return IOCallbackResult::WouldBlock,
             Ok(n) => n,
             Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock) => {
@@ -147,7 +145,7 @@ impl TunDirect {
     /// allocation. Returns the total number of bytes written across all
     /// chunks.
     pub(super) fn send_chunks(&self, chunks: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
-        self.tun.as_ref().unwrap().try_send_vectored(chunks)
+        self.tun.try_send_vectored(chunks)
     }
 
     /// Whether this device was opened with offload (`IFF_VNET_HDR`), so

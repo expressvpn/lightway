@@ -10,12 +10,13 @@ mod vnet;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(desktop)]
 use anyhow::Result;
 use bytes::BytesMut;
 use lightway_core::IOCallbackResult;
 
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 #[cfg(feature = "io-uring")]
 use std::time::Duration;
 
@@ -35,8 +36,23 @@ pub enum Tun {
 
 impl Tun {
     /// Create new `Tun` instance with direct read/write
+    #[cfg(desktop)]
     pub async fn direct(config: &TunConfig) -> Result<Self> {
         Ok(Self::Direct(TunDirect::new(config)?))
+    }
+
+    /// Create new `Tun` instance with direct read/write on a descriptor it
+    /// closes on drop. See [`TunDirect::from_owned_fd`].
+    #[cfg(unix)]
+    pub fn from_owned_fd(fd: OwnedFd) -> std::io::Result<Self> {
+        Ok(Self::Direct(TunDirect::from_owned_fd(fd)?))
+    }
+
+    /// Create new `Tun` instance with direct read/write on a descriptor
+    /// somebody else closes. See [`TunDirect::from_borrowed_fd`].
+    #[cfg(unix)]
+    pub fn from_borrowed_fd(fd: BorrowedFd<'static>) -> std::io::Result<Self> {
+        Ok(Self::Direct(TunDirect::from_borrowed_fd(fd)?))
     }
 
     /// Create new `Tun` instance with iouring read/write
