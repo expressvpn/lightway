@@ -203,14 +203,17 @@ pub fn tcp_clamp_mss(pkt: &mut [u8], mss: u16) -> Option<u16> {
     // TCP MSS option len is 4, so options lesser than 4 does not have MSS option
     while option_raw.len() >= 4 {
         let mut option = MutableTcpOptionPacket::new(option_raw)?;
-        if option.get_number() == TcpOptionNumbers::MSS {
-            let bytes = option.payload_mut();
-            let existing_mss = u16::from_be_bytes([bytes[0], bytes[1]]);
+        // A malformed MSS option can declare a length too short to hold the value.
+        // Step over it like any other option.
+        if option.get_number() == TcpOptionNumbers::MSS
+            && let [hi, lo, ..] = option.payload_mut()
+        {
+            let existing_mss = u16::from_be_bytes([*hi, *lo]);
             // If existing MSS is lesser than clamped value, skip updating
             if existing_mss <= mss {
                 return None;
             }
-            [bytes[0], bytes[1]] = mss.to_be_bytes();
+            [*hi, *lo] = mss.to_be_bytes();
 
             tcp_adjust_packet_checksum(ipv4_packet, ChecksumUpdate(vec![(existing_mss, mss)]));
             return Some(existing_mss);
@@ -417,6 +420,16 @@ mod tests {
         0x00, 0x00, 0x60, 0x02, 0x20, 0x00, 0xa6, 0xff, 0x00, 0x00, 0x01, 0x01, 0x01, 0x02,
     ];
 
+    /// Build a TCP SYN packet carrying the given raw TCP options
+    fn tcp_syn_with_options(options: &[u8]) -> Vec<u8> {
+        assert!(options.len().is_multiple_of(4) && options.len() <= 40);
+        let mut buf = TCP_SYN_WITH_MSS1412[..40].to_vec();
+        buf.extend_from_slice(options);
+        buf[3] = buf.len() as u8; // IPv4 total length
+        buf[32] = ((20 + options.len()) as u8 / 4) << 4; // TCP data offset
+        buf
+    }
+
     const TCP_ACK_WITH_NOP: &[u8] = &[
         0x45, 0x00, 0x00, 0x34, 0x00, 0x00, 0x40, 0x00, 0x40, 0x06, 0xb3, 0xde, 0x0a, 0x04, 0x17,
         0x60, 0x6f, 0x5f, 0xf6, 0x22, 0xf0, 0x77, 0x1f, 0x90, 0x14, 0xa2, 0x0f, 0xde, 0x5e, 0x28,
@@ -454,5 +467,24 @@ mod tests {
         let mut buf = Vec::from(buf);
         let old_mss = tcp_clamp_mss(buf.as_mut_slice(), mss);
         (buf, old_mss)
+    }
+
+    #[test_case(&[0x02, 0x00, 0x05, 0x84]; "length 0")]
+    #[test_case(&[0x02, 0x01, 0x05, 0x84]; "length 1")]
+    #[test_case(&[0x02, 0x02, 0x05, 0x84]; "length 2")]
+    #[test_case(&[0x02, 0x03, 0x05, 0x84]; "length 3")]
+    #[test_case(&[0x01, 0x01, 0x01, 0x01, 0x02, 0x03, 0x05, 0x84]; "length 3 after nops")]
+    fn test_tcp_clamp_ignores_short_mss_option(options: &[u8]) {
+        let original = tcp_syn_with_options(options);
+        let mut buf = original.clone();
+        assert_eq!(tcp_clamp_mss(buf.as_mut_slice(), 1200), None);
+        assert_eq!(buf, original);
+    }
+
+    #[test]
+    fn test_tcp_clamp_valid_mss_after_short_mss_option() {
+        let mut buf = tcp_syn_with_options(&[0x02, 0x03, 0x00, 0x01, 0x02, 0x04, 0x05, 0x84]);
+        assert_eq!(tcp_clamp_mss(buf.as_mut_slice(), 1200), Some(1412));
+        assert_eq!(buf[40..], [0x02, 0x03, 0x00, 0x01, 0x02, 0x04, 0x04, 0xb0]);
     }
 }
