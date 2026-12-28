@@ -41,6 +41,9 @@ impl Deref for Device {
 /// packets lives here, once, whichever backend [`Tun`](super::Tun) uses.
 /// Reads and writes go through [`Tun`](super::Tun), so they can't bypass
 /// its backend.
+///
+/// On Windows, dropping it also removes the interface's addresses, see
+/// `windows.rs`.
 pub struct TunDevice {
     pub(super) tun: Device,
     pub(super) mtu: Arc<AtomicUsize>,
@@ -52,12 +55,9 @@ pub struct TunDevice {
 }
 
 impl TunDevice {
-    /// Use an existing TUN descriptor and close it on drop.
-    ///
-    /// `fd` must be a TUN device, opened on Linux with `IFF_NO_PI` and
-    /// without `IFF_VNET_HDR`. It is also closed if this returns an error.
+    /// See [`Tun::from_owned_fd`](super::Tun::from_owned_fd).
     #[cfg(unix)]
-    pub fn from_owned_fd(fd: OwnedFd) -> std::io::Result<Self> {
+    pub(super) fn from_owned_fd(fd: OwnedFd) -> std::io::Result<Self> {
         // SAFETY: `OwnedFd` is open and exclusively ours. tun-rs takes
         // over closing it, including when setup fails.
         #[allow(unsafe_code)]
@@ -65,14 +65,9 @@ impl TunDevice {
         Self::from_device(Device::Owned(device))
     }
 
-    /// Use an existing TUN descriptor that somebody else closes, such as
-    /// the one a mobile VPN service hands over.
-    ///
-    /// `fd` must be a TUN device, opened on Linux with `IFF_NO_PI` and
-    /// without `IFF_VNET_HDR`. It stays open on drop, and also if this
-    /// returns an error. It is switched to non-blocking mode and left so.
+    /// See [`Tun::from_borrowed_fd`](super::Tun::from_borrowed_fd).
     #[cfg(unix)]
-    pub fn from_borrowed_fd(fd: BorrowedFd<'static>) -> std::io::Result<Self> {
+    pub(super) fn from_borrowed_fd(fd: BorrowedFd<'static>) -> std::io::Result<Self> {
         // SAFETY: `BorrowedFd<'static>` stays open for as long as the
         // device can exist, and tun-rs does not close a borrowed descriptor.
         #[allow(unsafe_code)]
@@ -84,13 +79,11 @@ impl TunDevice {
         let mtu = tun.interface_mtu()?;
 
         // Reflect the capability the device negotiated, not what was
-        // requested: `build_async` succeeds even when the kernel rejects
-        // `TUNSETOFFLOAD` (tun-rs only warns), and `tcp_gso()` then reports
-        // false. Note this tracks TSO/USO capability, not IFF_VNET_HDR
-        // framing: tun-rs runs TUNSETIFF first and leaves the flag set on a
-        // later TUNSETOFFLOAD failure, so the fd keeps vnet framing while
-        // this flag says false. Harmless because Tun::vnet() then returns
-        // None and the startup check aborts before traffic moves.
+        // requested. Recent tun-rs fails to build the device when the kernel
+        // rejects `TUNSETOFFLOAD`, but older 2.8 releases only warn, and
+        // `tcp_gso()` then reports false. The fd keeps `IFF_VNET_HDR` framing
+        // in that case. Harmless because Tun::vnet() then returns None and
+        // the startup check aborts before traffic moves.
         #[cfg(linux)]
         let vnet_hdr = tun.tcp_gso();
 
@@ -109,13 +102,10 @@ impl TunDevice {
 
     /// See [`Tun::vnet_headroom`](super::Tun::vnet_headroom).
     pub(super) fn vnet_headroom(&self) -> usize {
-        #[cfg(linux)]
-        {
-            if self.vnet_hdr {
-                return lightway_core::gso::VIRTIO_NET_HDR_LEN;
-            }
+        cfg_select! {
+            linux => if self.vnet_hdr { lightway_core::gso::VIRTIO_NET_HDR_LEN } else { 0 },
+            _ => 0,
         }
-        0
     }
 }
 
@@ -150,6 +140,18 @@ mod tests {
         let (not_a_tun, _peer) = UnixDatagram::pair().unwrap();
         assert!(TunDevice::from_borrowed_fd(lend(&not_a_tun)).is_err());
         assert!(is_open(not_a_tun.as_raw_fd()));
+    }
+
+    #[tokio::test]
+    async fn failed_adoption_is_an_error_and_closes_the_fd() {
+        use std::{io::Read, os::unix::net::UnixStream};
+
+        let (not_a_tun, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        assert!(TunDevice::from_owned_fd(not_a_tun.into()).is_err());
+        // End of file on the peer shows our end was closed, without
+        // trusting an fd number another test may have reused.
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[cfg(linux)]

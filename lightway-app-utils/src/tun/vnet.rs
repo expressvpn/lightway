@@ -104,14 +104,7 @@ impl VnetTun {
         buf: BytesMut,
         hdr: &lightway_core::VirtioNetHdr,
     ) -> IOCallbackResult<usize> {
-        // The returned count excludes the virtio header to match a plain send.
-        let hdr = hdr.to_bytes();
-        let chunks = [std::io::IoSlice::new(&hdr), std::io::IoSlice::new(&buf[..])];
-        TunDevice::map_send_result(
-            self.0
-                .send_chunks(&chunks)
-                .map(|n| n.saturating_sub(hdr.len())),
-        )
+        self.0.send_with_vnet_hdr(&hdr.to_bytes(), &buf)
     }
 }
 
@@ -161,10 +154,42 @@ impl TunDevice {
         IOCallbackResult::Ok(buf.len())
     }
 
-    /// Write `chunks` to the TUN in one vectored send — no copy, no
-    /// allocation. Returns the total number of bytes written across all
-    /// chunks.
-    pub(super) fn send_chunks(&self, chunks: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
-        self.tun.try_send_vectored(chunks)
+    /// Write `hdr` then `pkt` in one vectored send, so the header is not
+    /// copied onto the packet. The returned count excludes the header to
+    /// match a plain send.
+    pub(super) fn send_with_vnet_hdr(&self, hdr: &[u8], pkt: &[u8]) -> IOCallbackResult<usize> {
+        let chunks = [std::io::IoSlice::new(hdr), std::io::IoSlice::new(pkt)];
+        Self::map_send_result(
+            self.tun
+                .try_send_vectored(&chunks)
+                .map(|n| n.saturating_sub(hdr.len())),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lightway_core::gso::VIRTIO_NET_HDR_LEN;
+
+    #[test]
+    fn strip_vnet_hdr_leaves_the_packet() {
+        let mut buf = BytesMut::zeroed(VIRTIO_NET_HDR_LEN);
+        buf.extend_from_slice(b"packet");
+        assert!(matches!(
+            TunDevice::strip_vnet_hdr(&mut buf),
+            IOCallbackResult::Ok(6)
+        ));
+        assert_eq!(&buf[..], b"packet");
+    }
+
+    #[test]
+    fn strip_vnet_hdr_drops_a_read_without_a_packet() {
+        let mut buf = BytesMut::zeroed(VIRTIO_NET_HDR_LEN);
+        assert!(matches!(
+            TunDevice::strip_vnet_hdr(&mut buf),
+            IOCallbackResult::WouldBlock
+        ));
+        assert!(buf.is_empty());
     }
 }

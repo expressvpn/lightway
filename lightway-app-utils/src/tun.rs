@@ -1,4 +1,12 @@
 //! TUN interface handling.
+//!
+//! Where a new method goes:
+//! - an interface property (name, MTU, index): [`TunDevice`], in `device.rs`,
+//!   or in `desktop.rs` and `mobile.rs` if the platforms differ;
+//! - packet I/O that every backend has: [`Tun`], matching on the backend,
+//!   with the two halves in `direct.rs` and `iouring.rs`;
+//! - anything that needs offload: `VnetTun` in `vnet.rs`, so that no other
+//!   backend has to mention it.
 
 mod config;
 #[cfg(desktop)]
@@ -73,14 +81,30 @@ impl Tun {
     }
 
     /// Create new `Tun` instance with direct read/write on a descriptor it
-    /// closes on drop. See [`TunDevice::from_owned_fd`].
+    /// closes on drop, and also if this returns an error.
+    ///
+    /// `fd` must be a TUN device, opened on Linux with `IFF_NO_PI` and
+    /// without `IFF_VNET_HDR`.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime.
     #[cfg(unix)]
     pub fn from_owned_fd(fd: OwnedFd) -> std::io::Result<Self> {
         Ok(Self::with_direct_io(TunDevice::from_owned_fd(fd)?))
     }
 
     /// Create new `Tun` instance with direct read/write on a descriptor
-    /// somebody else closes. See [`TunDevice::from_borrowed_fd`].
+    /// somebody else closes, such as the one a mobile VPN service hands over.
+    ///
+    /// `fd` must be a TUN device, opened on Linux with `IFF_NO_PI` and
+    /// without `IFF_VNET_HDR`, and must stay open until this `Tun` is
+    /// dropped. It is left open then, and also if this returns an error.
+    /// It is switched to non-blocking mode and left so.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime.
     #[cfg(unix)]
     pub fn from_borrowed_fd(fd: BorrowedFd<'static>) -> std::io::Result<Self> {
         Ok(Self::with_direct_io(TunDevice::from_borrowed_fd(fd)?))
@@ -177,5 +201,43 @@ impl Tun {
             #[cfg(feature = "io-uring")]
             TunIo::IoUring(_) => 0,
         }
+    }
+}
+
+#[cfg(all(test, linux))]
+mod tests {
+    use super::*;
+
+    fn config(offload: bool) -> TunConfig {
+        TunConfig {
+            offload,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "Needs /dev/net/tun and CAP_NET_ADMIN"]
+    async fn test_privileged_vnet_needs_offload() {
+        let plain = Tun::direct(&config(false)).await.unwrap();
+        assert!(plain.vnet().is_none());
+        assert_eq!(plain.vnet_headroom(), 0);
+
+        let offload = Tun::direct(&config(true)).await.unwrap();
+        assert!(offload.vnet().is_some());
+        assert_eq!(
+            offload.vnet_headroom(),
+            lightway_core::gso::VIRTIO_NET_HDR_LEN
+        );
+    }
+
+    #[cfg(feature = "io-uring")]
+    #[tokio::test]
+    #[ignore = "Needs /dev/net/tun and CAP_NET_ADMIN"]
+    async fn test_privileged_iouring_has_no_vnet() {
+        let tun = Tun::iouring(&config(true), 8, Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(tun.vnet().is_none());
+        assert_eq!(tun.vnet_headroom(), 0);
     }
 }

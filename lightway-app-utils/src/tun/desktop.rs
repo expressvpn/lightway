@@ -1,4 +1,4 @@
-//! Creating and changing the interface where we own it.
+//! Desktop platforms, where the interface can be created, queried and changed.
 
 use anyhow::Result;
 use std::sync::atomic::Ordering;
@@ -16,7 +16,7 @@ impl Device {
 
 impl TunDevice {
     /// Create a new TUN interface from `config`
-    pub fn new(config: &TunConfig) -> Result<Self> {
+    pub(super) fn new(config: &TunConfig) -> Result<Self> {
         let device = Self::from_device(Device::Owned(config.create_as_async()?))?;
 
         #[cfg(linux)]

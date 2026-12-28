@@ -36,8 +36,13 @@ pub struct Tun {
     dns_ip: Ipv4Addr,
     /// Set when the device takes offload reads and writes
     #[cfg(linux)]
-    vnet: Option<VnetTun>,
-    #[cfg(linux)]
+    offload: Option<Offload>,
+}
+
+/// The offload handle and the coalescer that writes through it.
+#[cfg(linux)]
+struct Offload {
+    vnet: VnetTun,
     gro: Gro,
 }
 
@@ -75,12 +80,13 @@ impl Tun {
     fn from_app_utils_tun(tun: AppUtilsTun, ip: Ipv4Addr, dns_ip: Ipv4Addr) -> Self {
         Tun {
             #[cfg(linux)]
-            vnet: tun.vnet(),
+            offload: tun.vnet().map(|vnet| Offload {
+                vnet,
+                gro: Gro::new(),
+            }),
             tun,
             ip,
             dns_ip,
-            #[cfg(linux)]
-            gro: Gro::new(),
         }
     }
 
@@ -92,22 +98,17 @@ impl Tun {
         self.tun.device().name()
     }
 
-    /// Write one already-address-rewritten packet to the device,
-    /// through the GRO coalescer when a window is open.
-    #[cfg(linux)]
+    /// Write one already-address-rewritten packet to the device, through
+    /// the GRO coalescer when a window is open. `virtio_net_hdr` writes are
+    /// a Linux TUN feature, so there is no coalescing elsewhere.
     fn send_packet(&self, buf: BytesMut) -> IOCallbackResult<usize> {
-        match &self.vnet {
-            Some(vnet) => self.gro.send(vnet, buf),
-            None => self.tun.try_send(buf),
+        cfg_select! {
+            linux => match &self.offload {
+                Some(offload) => offload.gro.send(&offload.vnet, buf),
+                None => self.tun.try_send(buf),
+            },
+            _ => self.tun.try_send(buf),
         }
-    }
-
-    /// Write one already-address-rewritten packet to the device. No
-    /// coalescing off Linux — `virtio_net_hdr` writes are a Linux TUN
-    /// feature.
-    #[cfg(not(linux))]
-    fn send_packet(&self, buf: BytesMut) -> IOCallbackResult<usize> {
-        self.tun.try_send(buf)
     }
 }
 
@@ -293,22 +294,20 @@ impl<ExtAppState: Send + Sync> InsideIORecv<ExtAppState> for Tun {
 
     #[cfg(linux)]
     fn vnet(&self) -> Option<VnetTun> {
-        self.vnet.clone()
+        self.offload.as_ref().map(|offload| offload.vnet.clone())
     }
 
     #[cfg(linux)]
     fn gro_open(&self) {
-        // Without offload the device can't take a superpacket, so the
-        // window never opens and every send is a direct write.
-        if self.vnet.is_some() {
-            self.gro.open();
+        if let Some(offload) = &self.offload {
+            offload.gro.open();
         }
     }
 
     #[cfg(linux)]
     fn gro_flush(&self) {
-        if let Some(vnet) = &self.vnet {
-            self.gro.flush(vnet);
+        if let Some(offload) = &self.offload {
+            offload.gro.flush(&offload.vnet);
         }
     }
 

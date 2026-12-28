@@ -52,15 +52,9 @@ impl TunDevice {
         #[cfg(linux)]
         if self.vnet_hdr {
             // IFF_VNET_HDR requires a zeroed `virtio_net_hdr` prefix on
-            // every write (NEEDS_CSUM=0, GSO_NONE). Send it vectored so the
-            // header is not copied onto the packet; the returned count
-            // excludes it to match a plain send.
-            let hdr = [0u8; tun_rs::VIRTIO_NET_HDR_LEN];
-            let chunks = [std::io::IoSlice::new(&hdr), std::io::IoSlice::new(&buf[..])];
-            return Self::map_send_result(
-                self.send_chunks(&chunks)
-                    .map(|n| n.saturating_sub(hdr.len())),
-            );
+            // every write (NEEDS_CSUM=0, GSO_NONE).
+            let hdr = [0u8; lightway_core::gso::VIRTIO_NET_HDR_LEN];
+            return self.send_with_vnet_hdr(&hdr, &buf);
         }
 
         Self::map_send_result(self.tun.try_send(&buf[..]))

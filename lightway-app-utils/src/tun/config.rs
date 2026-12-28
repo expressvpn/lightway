@@ -160,7 +160,7 @@ impl TunConfig {
 
     /// Creates an async device based on TunConfig
     #[cfg(desktop)]
-    pub fn create_as_async(&self) -> std::io::Result<AsyncDevice> {
+    pub(super) fn create_as_async(&self) -> std::io::Result<AsyncDevice> {
         let mut builder = DeviceBuilder::new();
         if let Some(name) = self.tun_name.as_ref() {
             builder = builder.name(name);
