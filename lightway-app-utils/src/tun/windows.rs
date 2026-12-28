@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     Networking::WinSock::AF_INET,
 };
 
-use super::TunDirect;
+use super::TunDevice;
 
 /// Skip the duplicate IP check to avoid delaying traffic after connect.
 /// The tunnel has no other devices that could claim the same IP.
@@ -42,7 +42,7 @@ pub(super) fn disable_ipv4_dad(if_index: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-impl Drop for TunDirect {
+impl Drop for TunDevice {
     fn drop(&mut self) {
         for address in self.tun.addresses().unwrap() {
             let _ = self.tun.remove_address(address);

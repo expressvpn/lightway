@@ -3,11 +3,11 @@
 use bytes::BytesMut;
 use lightway_core::IOCallbackResult;
 
-use super::TunDirect;
+use super::TunDevice;
 
-impl TunDirect {
+impl TunDevice {
     /// Recv from Tun
-    pub async fn recv_buf(&self, buf: &mut BytesMut) -> IOCallbackResult<usize> {
+    pub(super) async fn recv_buf(&self, buf: &mut BytesMut) -> IOCallbackResult<usize> {
         match self.tun.recv(buf).await {
             // TODO: Check whether we can use poll
             // Getting spurious reads
@@ -31,7 +31,7 @@ impl TunDirect {
     /// sized to the interface MTU. The direct backend has no batched
     /// read, so this is the single-packet counterpart of the io_uring
     /// backend's `recv_buf_many`.
-    pub async fn recv_buf_many(&self, pkts: &mut Vec<BytesMut>) -> IOCallbackResult<usize> {
+    pub(super) async fn recv_buf_many(&self, pkts: &mut Vec<BytesMut>) -> IOCallbackResult<usize> {
         // `mtu + vnet_headroom` so an `IFF_VNET_HDR` read is not
         // truncated by the length of the prepended header.
         let cap = self.mtu() + self.vnet_headroom();
@@ -48,7 +48,7 @@ impl TunDirect {
     }
 
     /// Try write from Tun
-    pub fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
+    pub(super) fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
         #[cfg(target_os = "linux")]
         if self.vnet_hdr {
             // IFF_VNET_HDR requires a zeroed `virtio_net_hdr` prefix on

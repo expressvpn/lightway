@@ -1,10 +1,14 @@
 //! TUN interface handling.
 
 mod config;
+#[cfg(desktop)]
+mod desktop;
 mod device;
 mod direct;
 #[cfg(feature = "io-uring")]
 mod iouring;
+#[cfg(mobile)]
+mod mobile;
 #[cfg(linux)]
 mod vnet;
 #[cfg(windows)]
@@ -16,19 +20,29 @@ use bytes::BytesMut;
 use lightway_core::IOCallbackResult;
 
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{BorrowedFd, OwnedFd};
+use std::sync::Arc;
 #[cfg(feature = "io-uring")]
 use std::time::Duration;
 
 pub use config::TunConfig;
-pub use device::TunDirect;
+pub use device::TunDevice;
 #[cfg(feature = "io-uring")]
-pub use iouring::TunIoUring;
+use iouring::TunIoUring;
 
-/// Tun enum interface to read/write packets
-pub enum Tun {
+/// A TUN device and the backend that moves packets through it.
+///
+/// Only packet I/O depends on the backend. Interface properties such as the
+/// name and MTU are the same for all of them, see [`Tun::device`].
+pub struct Tun {
+    device: Arc<TunDevice>,
+    io: TunIo,
+}
+
+/// How packets get in and out of the device
+enum TunIo {
     /// using direct read/write
-    Direct(TunDirect),
+    Direct,
     /// using io_uring read/write
     #[cfg(feature = "io-uring")]
     IoUring(TunIoUring),
@@ -38,21 +52,7 @@ impl Tun {
     /// Create new `Tun` instance with direct read/write
     #[cfg(desktop)]
     pub async fn direct(config: &TunConfig) -> Result<Self> {
-        Ok(Self::Direct(TunDirect::new(config)?))
-    }
-
-    /// Create new `Tun` instance with direct read/write on a descriptor it
-    /// closes on drop. See [`TunDirect::from_owned_fd`].
-    #[cfg(unix)]
-    pub fn from_owned_fd(fd: OwnedFd) -> std::io::Result<Self> {
-        Ok(Self::Direct(TunDirect::from_owned_fd(fd)?))
-    }
-
-    /// Create new `Tun` instance with direct read/write on a descriptor
-    /// somebody else closes. See [`TunDirect::from_borrowed_fd`].
-    #[cfg(unix)]
-    pub fn from_borrowed_fd(fd: BorrowedFd<'static>) -> std::io::Result<Self> {
-        Ok(Self::Direct(TunDirect::from_borrowed_fd(fd)?))
+        Ok(Self::with_direct_io(TunDevice::new(config)?))
     }
 
     /// Create new `Tun` instance with iouring read/write
@@ -62,9 +62,38 @@ impl Tun {
         ring_size: usize,
         sqpoll_idle_time: Duration,
     ) -> Result<Self> {
-        Ok(Self::IoUring(
-            TunIoUring::new(config, ring_size, sqpoll_idle_time).await?,
-        ))
+        let device = Arc::new(TunDevice::new(config)?);
+        let ring = TunIoUring::new(device.clone(), ring_size, sqpoll_idle_time).await?;
+        Ok(Self {
+            device,
+            io: TunIo::IoUring(ring),
+        })
+    }
+
+    /// Create new `Tun` instance with direct read/write on a descriptor it
+    /// closes on drop. See [`TunDevice::from_owned_fd`].
+    #[cfg(unix)]
+    pub fn from_owned_fd(fd: OwnedFd) -> std::io::Result<Self> {
+        Ok(Self::with_direct_io(TunDevice::from_owned_fd(fd)?))
+    }
+
+    /// Create new `Tun` instance with direct read/write on a descriptor
+    /// somebody else closes. See [`TunDevice::from_borrowed_fd`].
+    #[cfg(unix)]
+    pub fn from_borrowed_fd(fd: BorrowedFd<'static>) -> std::io::Result<Self> {
+        Ok(Self::with_direct_io(TunDevice::from_borrowed_fd(fd)?))
+    }
+
+    fn with_direct_io(device: TunDevice) -> Self {
+        Self {
+            device: Arc::new(device),
+            io: TunIo::Direct,
+        }
+    }
+
+    /// The underlying device, for its name, index, MTU and descriptor
+    pub fn device(&self) -> &TunDevice {
+        &self.device
     }
 
     /// Recv a packet from `Tun` into `buf`.
@@ -73,19 +102,19 @@ impl Tun {
     /// returned size. The caller must size `buf` to at least the interface
     /// MTU before calling (e.g. via `resize(mtu, 0)`).
     ///
-    /// The [`Tun::Direct`] backend fills `buf` in place. The `IoUring` backend
+    /// The direct backend fills `buf` in place. The `IoUring` backend
     /// swaps `buf` for a buffer from its internal pool, so the underlying
     /// allocation may differ between calls.
     ///
-    /// If the device negotiated `IFF_VNET_HDR`, the [`Tun::Direct`] backend
+    /// If the device negotiated `IFF_VNET_HDR`, the direct backend
     /// strips the `virtio_net_hdr` the kernel prepends, so `buf` always holds
     /// a bare IP packet regardless of framing. Size the buffer
-    /// [`Tun::mtu`] + [`Tun::vnet_headroom`].
+    /// [`TunDevice::mtu`] + [`Tun::vnet_headroom`].
     pub async fn recv_buf(&self, buf: &mut BytesMut) -> IOCallbackResult<usize> {
-        match self {
-            Tun::Direct(t) => t.recv_buf(buf).await,
+        match &self.io {
+            TunIo::Direct => self.device.recv_buf(buf).await,
             #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.recv_buf(buf).await,
+            TunIo::IoUring(t) => t.recv_buf(buf).await,
         }
     }
 
@@ -100,10 +129,10 @@ impl Tun {
         pkts: &mut Vec<BytesMut>,
         max: usize,
     ) -> IOCallbackResult<usize> {
-        match self {
-            Tun::Direct(t) => t.recv_buf_many(pkts).await,
+        match &self.io {
+            TunIo::Direct => self.device.recv_buf_many(pkts).await,
             #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.recv_buf_many(pkts, max).await,
+            TunIo::IoUring(t) => t.recv_buf_many(pkts, max).await,
         }
     }
 
@@ -119,10 +148,10 @@ impl Tun {
         &self,
         buf: &mut BytesMut,
     ) -> IOCallbackResult<(usize, lightway_core::VirtioNetHdr)> {
-        match self {
-            Tun::Direct(t) => t.recv_gso(buf).await,
+        match &self.io {
+            TunIo::Direct => self.device.recv_gso(buf).await,
             #[cfg(feature = "io-uring")]
-            Tun::IoUring(_) => {
+            TunIo::IoUring(_) => {
                 IOCallbackResult::Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
             }
         }
@@ -132,19 +161,19 @@ impl Tun {
     /// backend, opened with [`TunConfig::offload`], does.
     #[cfg(linux)]
     pub fn supports_gso(&self) -> bool {
-        match self {
-            Tun::Direct(t) => t.supports_gso(),
+        match &self.io {
+            TunIo::Direct => self.device.supports_gso(),
             #[cfg(feature = "io-uring")]
-            Tun::IoUring(_) => false,
+            TunIo::IoUring(_) => false,
         }
     }
 
     /// Send a packet to `Tun`
     pub fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
-        match self {
-            Tun::Direct(t) => t.try_send(buf),
+        match &self.io {
+            TunIo::Direct => self.device.try_send(buf),
             #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.try_send(buf),
+            TunIo::IoUring(t) => t.try_send(buf),
         }
     }
 
@@ -159,34 +188,16 @@ impl Tun {
         buf: BytesMut,
         hdr: &lightway_core::VirtioNetHdr,
     ) -> IOCallbackResult<usize> {
-        match self {
-            Tun::Direct(t) => t.try_send_gso(buf, hdr),
+        match &self.io {
+            TunIo::Direct => self.device.try_send_gso(buf, hdr),
             #[cfg(feature = "io-uring")]
-            Tun::IoUring(_) => {
+            TunIo::IoUring(_) => {
                 IOCallbackResult::Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
             }
         }
     }
 
-    /// MTU of `Tun` interface
-    pub fn mtu(&self) -> usize {
-        match self {
-            Tun::Direct(t) => t.mtu(),
-            #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.mtu(),
-        }
-    }
-
-    /// Change the MTU of `Tun` interface
-    pub fn set_mtu(&self, mtu: u16) -> std::io::Result<()> {
-        match self {
-            Tun::Direct(t) => t.set_mtu(mtu),
-            #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.set_mtu(mtu),
-        }
-    }
-
-    /// Extra bytes a [`Tun::recv_buf`] buffer needs on top of [`Tun::mtu`].
+    /// Extra bytes a [`Tun::recv_buf`] buffer needs on top of [`TunDevice::mtu`].
     ///
     /// When the device negotiated `IFF_VNET_HDR` the kernel prepends a
     /// `virtio_net_hdr` to every read, so a buffer sized to the MTU alone
@@ -198,39 +209,10 @@ impl Tun {
     /// Zero unless offload is in use, and zero for the `IoUring` backend,
     /// which reads with its own pooled buffers.
     pub fn vnet_headroom(&self) -> usize {
-        match self {
-            Tun::Direct(t) => t.vnet_headroom(),
+        match &self.io {
+            TunIo::Direct => self.device.vnet_headroom(),
             #[cfg(feature = "io-uring")]
-            Tun::IoUring(_) => 0,
-        }
-    }
-
-    /// Interface index of 'Tun' interface
-    pub fn if_index(&self) -> std::io::Result<u32> {
-        match self {
-            Tun::Direct(t) => t.if_index(),
-            #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.if_index(),
-        }
-    }
-
-    /// Name of 'Tun' interface
-    pub fn name(&self) -> std::io::Result<String> {
-        match self {
-            Tun::Direct(t) => t.name(),
-            #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.name(),
-        }
-    }
-}
-
-#[cfg(unix)]
-impl AsRawFd for Tun {
-    fn as_raw_fd(&self) -> RawFd {
-        match self {
-            Tun::Direct(t) => t.as_raw_fd(),
-            #[cfg(feature = "io-uring")]
-            Tun::IoUring(t) => t.as_raw_fd(),
+            TunIo::IoUring(_) => 0,
         }
     }
 }

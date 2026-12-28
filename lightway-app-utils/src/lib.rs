@@ -37,9 +37,7 @@ pub use iouring::IOUring;
 #[cfg(all(feature = "tokio", desktop))]
 pub use network_change_monitor::NetworkChangeMonitor;
 
-#[cfg(feature = "io-uring")]
-pub use tun::TunIoUring;
-pub use tun::{Tun, TunConfig, TunDirect};
+pub use tun::{Tun, TunConfig, TunDevice};
 
 #[cfg(any(feature = "io-uring", target_os = "linux"))]
 mod metrics;

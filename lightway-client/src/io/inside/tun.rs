@@ -80,11 +80,11 @@ impl Tun {
     }
 
     pub fn if_index(&self) -> std::io::Result<u32> {
-        self.tun.if_index()
+        self.tun.device().if_index()
     }
 
     fn name(&self) -> std::io::Result<String> {
-        self.tun.name()
+        self.tun.device().name()
     }
 
     /// Write one already-address-rewritten packet to the device,
@@ -285,11 +285,11 @@ impl<ExtAppState: Send + Sync> InsideIORecv<ExtAppState> for Tun {
     }
 
     fn mtu(&self) -> usize {
-        self.tun.mtu()
+        self.tun.device().mtu()
     }
 
     fn set_mtu(&self, mtu: u16) -> std::io::Result<()> {
-        self.tun.set_mtu(mtu)
+        self.tun.device().set_mtu(mtu)
     }
 
     fn vnet_headroom(&self) -> usize {
@@ -358,7 +358,7 @@ impl<ExtAppState: Send + Sync> InsideIOSendCallback<ConnectionState<ExtAppState>
     }
 
     fn mtu(&self) -> usize {
-        self.tun.mtu()
+        self.tun.device().mtu()
     }
 
     fn if_index(&self) -> std::io::Result<u32> {

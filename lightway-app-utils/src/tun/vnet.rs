@@ -3,9 +3,9 @@
 use bytes::BytesMut;
 use lightway_core::IOCallbackResult;
 
-use super::TunDirect;
+use super::TunDevice;
 
-impl TunDirect {
+impl TunDevice {
     /// Strip the leading `virtio_net_hdr` from a packet just read from a
     /// device opened with offload, leaving `buf` holding the IP payload.
     ///
@@ -53,7 +53,7 @@ impl TunDirect {
 
     /// Recv a GSO frame into `buf`. See [`Tun::recv_gso`] for the
     /// buffer/result contract.
-    pub async fn recv_gso(
+    pub(super) async fn recv_gso(
         &self,
         buf: &mut BytesMut,
     ) -> IOCallbackResult<(usize, lightway_core::VirtioNetHdr)> {
@@ -120,7 +120,7 @@ impl TunDirect {
     /// Send a packet with an explicit virtio header (e.g. a TSO
     /// superpacket assembled by userspace GRO). Requires the device to
     /// have been opened with offload ([`TunConfig::offload`]).
-    pub fn try_send_gso(
+    pub(super) fn try_send_gso(
         &self,
         buf: BytesMut,
         hdr: &lightway_core::VirtioNetHdr,
@@ -150,7 +150,7 @@ impl TunDirect {
 
     /// Whether this device was opened with offload (`IFF_VNET_HDR`), so
     /// reads and writes carry a `virtio_net_hdr`.
-    pub fn supports_gso(&self) -> bool {
+    pub(super) fn supports_gso(&self) -> bool {
         self.vnet_hdr
     }
 }

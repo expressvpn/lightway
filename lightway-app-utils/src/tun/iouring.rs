@@ -3,37 +3,31 @@
 use anyhow::Result;
 use bytes::BytesMut;
 use lightway_core::IOCallbackResult;
-use std::{
-    os::fd::{AsRawFd, RawFd},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
-use super::{TunConfig, TunDirect};
+use super::TunDevice;
 use crate::IOUring;
 
-/// TunIoUring struct
-pub struct TunIoUring {
-    tun_io_uring: IOUring<TunDirect>,
+/// Moves the packets of a [`TunDevice`] through io_uring
+pub(super) struct TunIoUring {
+    tun_io_uring: IOUring<TunDevice>,
 }
 
 impl TunIoUring {
     /// Create `TunIoUring` struct
-    pub async fn new(
-        config: &TunConfig,
+    pub(super) async fn new(
+        tun: Arc<TunDevice>,
         ring_size: usize,
         sqpoll_idle_time: Duration,
     ) -> Result<Self> {
-        let tun = TunDirect::new(config)?;
         let mtu = tun.mtu.clone();
-        let tun_io_uring =
-            IOUring::new(Arc::new(tun), ring_size, ring_size, mtu, sqpoll_idle_time).await?;
+        let tun_io_uring = IOUring::new(tun, ring_size, ring_size, mtu, sqpoll_idle_time).await?;
 
         Ok(TunIoUring { tun_io_uring })
     }
 
     /// Recv from Tun
-    pub async fn recv_buf(&self, buf: &mut BytesMut) -> IOCallbackResult<usize> {
+    pub(super) async fn recv_buf(&self, buf: &mut BytesMut) -> IOCallbackResult<usize> {
         match self.tun_io_uring.recv().await {
             Ok(pkt) => {
                 let len = pkt.len();
@@ -45,7 +39,7 @@ impl TunIoUring {
     }
 
     /// Recv up to `max` packets from Tun via the io_uring rx queue.
-    pub async fn recv_buf_many(
+    pub(super) async fn recv_buf_many(
         &self,
         pkts: &mut Vec<BytesMut>,
         max: usize,
@@ -57,33 +51,7 @@ impl TunIoUring {
     }
 
     /// Try send to Tun
-    pub fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
+    pub(super) fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
         self.tun_io_uring.try_send(buf)
-    }
-
-    /// MTU of tun
-    pub fn mtu(&self) -> usize {
-        self.tun_io_uring.owned_fd().mtu()
-    }
-
-    /// Change the MTU of the Tun interface
-    pub fn set_mtu(&self, mtu: u16) -> std::io::Result<()> {
-        self.tun_io_uring.owned_fd().set_mtu(mtu)
-    }
-
-    /// Interface index of tun
-    pub fn if_index(&self) -> std::io::Result<u32> {
-        self.tun_io_uring.owned_fd().if_index()
-    }
-
-    /// Name of 'Tun' interface
-    pub fn name(&self) -> std::io::Result<String> {
-        self.tun_io_uring.owned_fd().name()
-    }
-}
-
-impl AsRawFd for TunIoUring {
-    fn as_raw_fd(&self) -> RawFd {
-        self.tun_io_uring.owned_fd().as_raw_fd()
     }
 }

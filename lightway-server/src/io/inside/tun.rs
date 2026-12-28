@@ -40,7 +40,7 @@ impl Tun {
 
 impl AsRawFd for Tun {
     fn as_raw_fd(&self) -> RawFd {
-        self.0.as_raw_fd()
+        self.0.device().as_raw_fd()
     }
 }
 
@@ -126,15 +126,15 @@ impl InsideIOSendCallback<ConnectionState> for Tun {
     }
 
     fn mtu(&self) -> usize {
-        self.0.mtu()
+        self.0.device().mtu()
     }
 
     fn if_index(&self) -> std::io::Result<u32> {
-        self.0.if_index()
+        self.0.device().if_index()
     }
 
     fn name(&self) -> std::io::Result<String> {
-        self.0.name()
+        self.0.device().name()
     }
 }
 

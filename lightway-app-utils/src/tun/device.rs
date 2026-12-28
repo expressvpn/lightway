@@ -1,7 +1,5 @@
-//! The TUN device itself: how it is opened and its interface properties.
+//! The TUN device itself: who owns its descriptor and what all platforms share.
 
-#[cfg(desktop)]
-use anyhow::Result;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd};
 use std::{
@@ -14,9 +12,6 @@ use std::{
 use tun_rs::AsyncDevice;
 #[cfg(unix)]
 use tun_rs::BorrowedAsyncDevice;
-
-#[cfg(desktop)]
-use super::TunConfig;
 
 /// Who closes the TUN descriptor.
 ///
@@ -40,8 +35,13 @@ impl Deref for Device {
     }
 }
 
-/// Tun struct
-pub struct TunDirect {
+/// An open TUN device.
+///
+/// Everything that belongs to the interface rather than to a way of moving
+/// packets lives here, once, whichever backend [`Tun`](super::Tun) uses.
+/// Reads and writes go through [`Tun`](super::Tun), so they can't bypass
+/// its backend.
+pub struct TunDevice {
     pub(super) tun: Device,
     pub(super) mtu: Arc<AtomicUsize>,
     /// `IFF_VNET_HDR` enabled — sends must be prefixed with a 10-byte
@@ -51,23 +51,7 @@ pub struct TunDirect {
     pub(super) vnet_hdr: bool,
 }
 
-impl TunDirect {
-    /// Create a new TUN interface from `config`
-    #[cfg(desktop)]
-    pub fn new(config: &TunConfig) -> Result<Self> {
-        let device = Self::from_device(Device::Owned(config.create_as_async()?))?;
-
-        #[cfg(linux)]
-        if config.offload && !device.vnet_hdr {
-            tracing::warn!(
-                "TUN offload requested but the kernel did not negotiate IFF_VNET_HDR; \
-                 startup will fail; disable enable_tun_offload"
-            );
-        }
-
-        Ok(device)
-    }
-
+impl TunDevice {
     /// Use an existing TUN descriptor and close it on drop.
     ///
     /// `fd` must be a TUN device, opened on Linux with `IFF_NO_PI` and
@@ -96,12 +80,8 @@ impl TunDirect {
         Self::from_device(Device::Borrowed(device))
     }
 
-    fn from_device(tun: Device) -> std::io::Result<Self> {
-        #[cfg(desktop)]
-        let mtu = tun.mtu()?;
-        // This currently is not supported for Android and IOS
-        #[cfg(mobile)]
-        let mtu: u16 = 1350;
+    pub(super) fn from_device(tun: Device) -> std::io::Result<Self> {
+        let mtu = tun.interface_mtu()?;
 
         // Reflect the capability the device negotiated, not what was
         // requested: `build_async` succeeds even when the kernel rejects
@@ -114,7 +94,7 @@ impl TunDirect {
         #[cfg(target_os = "linux")]
         let vnet_hdr = tun.tcp_gso();
 
-        Ok(TunDirect {
+        Ok(TunDevice {
             tun,
             mtu: Arc::new(AtomicUsize::new(mtu.into())),
             #[cfg(target_os = "linux")]
@@ -127,25 +107,8 @@ impl TunDirect {
         self.mtu.load(Ordering::Relaxed)
     }
 
-    /// Change the MTU of the Tun interface. Receive buffers are sized
-    /// from [`Self::mtu`] on each refill, so they follow the new value.
-    pub fn set_mtu(&self, mtu: u16) -> std::io::Result<()> {
-        #[cfg(desktop)]
-        {
-            self.tun.set_mtu(mtu)?;
-            self.mtu.store(mtu.into(), Ordering::Relaxed);
-            Ok(())
-        }
-        // The platform owns the device on mobile
-        #[cfg(mobile)]
-        {
-            let _ = mtu;
-            Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-        }
-    }
-
-    /// See [`Tun::vnet_headroom`].
-    pub fn vnet_headroom(&self) -> usize {
+    /// See [`Tun::vnet_headroom`](super::Tun::vnet_headroom).
+    pub(super) fn vnet_headroom(&self) -> usize {
         #[cfg(target_os = "linux")]
         {
             if self.vnet_hdr {
@@ -154,30 +117,10 @@ impl TunDirect {
         }
         0
     }
-
-    /// Interface index of Tun
-    pub fn if_index(&self) -> std::io::Result<u32> {
-        #[cfg(desktop)]
-        {
-            self.tun.if_index()
-        }
-        #[cfg(mobile)]
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-    }
-
-    /// Name of 'Tun' interface
-    pub fn name(&self) -> std::io::Result<String> {
-        #[cfg(desktop)]
-        {
-            self.tun.name()
-        }
-        #[cfg(mobile)]
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-    }
 }
 
 #[cfg(unix)]
-impl AsRawFd for TunDirect {
+impl AsRawFd for TunDevice {
     fn as_raw_fd(&self) -> RawFd {
         self.tun.as_raw_fd()
     }
@@ -205,7 +148,7 @@ mod tests {
     #[tokio::test]
     async fn failed_borrow_is_an_error_and_leaves_the_fd_open() {
         let (not_a_tun, _peer) = UnixDatagram::pair().unwrap();
-        assert!(TunDirect::from_borrowed_fd(lend(&not_a_tun)).is_err());
+        assert!(TunDevice::from_borrowed_fd(lend(&not_a_tun)).is_err());
         assert!(is_open(not_a_tun.as_raw_fd()));
     }
 
@@ -228,23 +171,23 @@ mod tests {
         #[ignore = "Needs /dev/net/tun and CAP_NET_ADMIN"]
         async fn test_privileged_borrowed_fd_outlives_the_device() {
             let platform = open_tun();
-            let first = TunDirect::from_borrowed_fd(lend(&platform)).unwrap();
+            let first = TunDevice::from_borrowed_fd(lend(&platform)).unwrap();
 
             // The same descriptor can't be polled twice at once. Failing to
             // borrow it again must not close it under the first device.
-            assert!(TunDirect::from_borrowed_fd(lend(&platform)).is_err());
+            assert!(TunDevice::from_borrowed_fd(lend(&platform)).is_err());
             assert!(is_open(platform.as_raw_fd()));
 
             // The next connection reuses the platform's descriptor.
             drop(first);
             assert!(is_open(platform.as_raw_fd()));
-            TunDirect::from_borrowed_fd(lend(&platform)).unwrap();
+            TunDevice::from_borrowed_fd(lend(&platform)).unwrap();
         }
 
         #[tokio::test]
         #[ignore = "Needs /dev/net/tun and CAP_NET_ADMIN"]
         async fn test_privileged_owned_fd_is_closed_with_the_device() {
-            let device = TunDirect::from_owned_fd(open_tun().into()).unwrap();
+            let device = TunDevice::from_owned_fd(open_tun().into()).unwrap();
             // The kernel removes the interface with its last descriptor.
             // Look for its index, because another test may already have
             // reused the fd number or the interface name.
