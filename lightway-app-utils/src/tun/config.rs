@@ -33,10 +33,10 @@ pub struct TunConfig {
     /// Enable TUN offload (`IFF_VNET_HDR`) so reads/writes carry a
     /// `virtio_net_hdr` and the kernel performs GRO/GSO across the
     /// device. Required for the GSO inside-IO path.
-    #[cfg(target_os = "linux")]
+    #[cfg(linux)]
     pub offload: bool,
     /// Transmit queue length (txqueuelen) for the TUN interface.
-    #[cfg(target_os = "linux")]
+    #[cfg(linux)]
     pub tx_queue_len: Option<u32>,
     #[cfg(windows)]
     /// Optional wintun file path for Windows TUN interfaces
@@ -118,7 +118,7 @@ impl TunConfig {
     }
 
     /// Set the transmit queue length (txqueuelen) of the interface (Linux only).
-    #[cfg(target_os = "linux")]
+    #[cfg(linux)]
     pub fn tx_queue_len(&mut self, value: u32) -> &mut Self {
         self.tx_queue_len = Some(value);
         self
@@ -184,11 +184,11 @@ impl TunConfig {
         {
             builder = builder.associate_route(false);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(linux)]
         if self.offload {
             builder = builder.offload(true);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(linux)]
         if let Some(tx_queue_len) = self.tx_queue_len {
             builder = builder.tx_queue_len(tx_queue_len);
         }

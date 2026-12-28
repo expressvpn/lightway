@@ -227,7 +227,7 @@ pub struct ServerConfig<SA: for<'a> ServerAuth<AuthState<'a>>> {
     pub enable_pqc: bool,
 
     /// Enable TUN offload (GRO/GSO) for batch packet processing
-    #[cfg(target_os = "linux")]
+    #[cfg(linux)]
     pub enable_tun_offload: bool,
 
     #[cfg(feature = "io-uring")]
@@ -327,7 +327,7 @@ impl<SA: for<'a> ServerAuth<AuthState<'a>>> ServerConfig<SA> {
             event_cb: None,
             offload_events: None,
             enable_pqc: config.enable_pqc,
-            #[cfg(target_os = "linux")]
+            #[cfg(linux)]
             enable_tun_offload: config.enable_tun_offload,
             #[cfg(feature = "io-uring")]
             enable_tun_iouring: config.enable_tun_iouring,
@@ -464,7 +464,7 @@ async fn inside_io_loop_batched(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux)]
 async fn inside_io_loop_gso(
     tun: lightway_app_utils::VnetTun,
     ip_manager: Arc<IpManager<Arc<Connection>>>,
@@ -584,7 +584,7 @@ pub async fn server<SA: for<'a> ServerAuth<AuthState<'a>> + Sync + Send + 'stati
         Some(io) => io,
         None => {
             use io::inside::Tun;
-            #[cfg(target_os = "linux")]
+            #[cfg(linux)]
             if config.enable_tun_offload {
                 config.tun_config.offload = true;
             }

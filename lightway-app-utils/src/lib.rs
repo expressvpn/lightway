@@ -41,7 +41,7 @@ pub use network_change_monitor::NetworkChangeMonitor;
 pub use tun::VnetTun;
 pub use tun::{Tun, TunConfig, TunDevice};
 
-#[cfg(any(feature = "io-uring", target_os = "linux"))]
+#[cfg(any(feature = "io-uring", linux))]
 mod metrics;
 mod utils;
 pub use utils::{Validate, validate_configuration_file_path};

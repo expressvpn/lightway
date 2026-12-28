@@ -1852,7 +1852,7 @@ async fn connect_outside_io<ExtAppState: 'static + Default + Send + Sync>(
             // high-RTT links to single-digit Mbps. UDP has no autotuning so it
             // still needs explicit sizing above.
             // macOS benefits from explicit buffers in real-world testing.
-            #[cfg(target_os = "macos")]
+            #[cfg(macos)]
             {
                 sock.set_send_buffer_size(config.sndbuf.as_u64().try_into()?)?;
                 sock.set_recv_buffer_size(config.rcvbuf.as_u64().try_into()?)?;

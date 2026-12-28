@@ -47,7 +47,7 @@ pub struct TunDevice {
     /// `IFF_VNET_HDR` enabled — sends must be prefixed with a 10-byte
     /// `virtio_net_hdr` (`size_of::<VirtioNetHdr>()`, the kernel's
     /// `TUNGETVNETHDRSZ` default), reads include it.
-    #[cfg(target_os = "linux")]
+    #[cfg(linux)]
     pub(super) vnet_hdr: bool,
 }
 
@@ -91,13 +91,13 @@ impl TunDevice {
         // later TUNSETOFFLOAD failure, so the fd keeps vnet framing while
         // this flag says false. Harmless because Tun::vnet() then returns
         // None and the startup check aborts before traffic moves.
-        #[cfg(target_os = "linux")]
+        #[cfg(linux)]
         let vnet_hdr = tun.tcp_gso();
 
         Ok(TunDevice {
             tun,
             mtu: Arc::new(AtomicUsize::new(mtu.into())),
-            #[cfg(target_os = "linux")]
+            #[cfg(linux)]
             vnet_hdr,
         })
     }
@@ -109,7 +109,7 @@ impl TunDevice {
 
     /// See [`Tun::vnet_headroom`](super::Tun::vnet_headroom).
     pub(super) fn vnet_headroom(&self) -> usize {
-        #[cfg(target_os = "linux")]
+        #[cfg(linux)]
         {
             if self.vnet_hdr {
                 return lightway_core::gso::VIRTIO_NET_HDR_LEN;

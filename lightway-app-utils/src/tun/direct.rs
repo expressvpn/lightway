@@ -14,7 +14,7 @@ impl TunDevice {
             Ok(0) => IOCallbackResult::WouldBlock,
             Ok(nr) => {
                 buf.truncate(nr);
-                #[cfg(target_os = "linux")]
+                #[cfg(linux)]
                 if self.vnet_hdr {
                     return Self::strip_vnet_hdr(buf);
                 }
@@ -49,7 +49,7 @@ impl TunDevice {
 
     /// Try write from Tun
     pub(super) fn try_send(&self, buf: BytesMut) -> IOCallbackResult<usize> {
-        #[cfg(target_os = "linux")]
+        #[cfg(linux)]
         if self.vnet_hdr {
             // IFF_VNET_HDR requires a zeroed `virtio_net_hdr` prefix on
             // every write (NEEDS_CSUM=0, GSO_NONE). Send it vectored so the
