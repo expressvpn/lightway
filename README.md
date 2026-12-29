@@ -165,9 +165,9 @@ Please note that when providing env variables it should be in upper case and usi
 while using as cli config, it should be in lower case with "-" as the word separator.
 
 > [!CAUTION]
-> Passing the `--password` option on the CLI will expose your password
+> Passing the `--auth.password` option on the CLI will expose your password
 > to other users on the system. It is recommended to provide the
-> password via the configuration file or via `LW_CLIENT_PASSWORD`
+> password via the configuration file or via `LW_CLIENT_AUTH__PASSWORD`
 > environment variable.
 
 ##### JWT Token
@@ -229,25 +229,35 @@ lightway-client --config-file './tests/client/client_config.yaml'
 
 [Example config file](./tests/client/client_config.yaml):
 
-Lightway-client also supports overriding the config using either env variables or cli arguments.
-Env variables should have the prefix `LW_CLIENT_`.
+Each key of the config file is in a group, for example `log.level` and `tun.name`.
+Lightway-client also supports overriding the config using either env variables or cli arguments:
+
+```bash
+# cli argument: the path of the key
+lightway-client --config-file client_config.yaml --log.level=debug
+# env variable: the prefix `LW_CLIENT_`, and `__` between the groups
+LW_CLIENT_LOG__LEVEL=debug lightway-client --config-file client_config.yaml
+```
+
+A cli argument with no value sets the key to `true`, for example `--pmtud.enabled`.
+`lightway-client --generate jsonschema --config-file schema.json` writes the list of the keys.
 
 By default the client will use the existing MTU on the tunnel device, this can be overridden with
 the `--inside-mtu` option but note that this requires additional privileges, specifically the
 `CAP_SYS_ADMIN` capability.
 
-Running the client on linux platforms with `dns_config_mode: default` will require `CAP_DAC_OVERRIDE`
+Running the client on linux platforms with `network.dns_config_mode: default` will require `CAP_DAC_OVERRIDE`
 and ` CAP_FOWNER` permissions, to properly modify `resolv.conf`.
 
 > [!CAUTION]
-> Passing the `--password` option on the CLI will expose your password
+> Passing the `--auth.password` option on the CLI will expose your password
 > to other users on the system. It is recommended to provide the
-> password via the configuration file or via `LW_CLIENT_PASSWORD`
+> password via the configuration file or via `LW_CLIENT_AUTH__PASSWORD`
 > environment variable.
 
 > [!Note]
 > macOs has restrictions on tunnel name. It will only allow the format `utun[0-9]+`.
-> To avoid guessing the available number, do not provide `tun_name` config and let the
+> To avoid guessing the available number, do not provide `tun.name` config and let the
 > system decide the tunnel name.
 ## E2E Testing
 
@@ -535,7 +545,7 @@ Note that this is supported only with feature `debug` enabled.
 For example:
 
 ```bash
-cargo run --features debug --bin lightway-client -- --config-file=tests/client_conf.yaml --keylog "/tmp/client.log"
+cargo run --features debug --bin lightway-client -- --config-file=tests/client_conf.yaml --debug.keylog="/tmp/client.log"
 
 ```
 
@@ -546,6 +556,6 @@ https://wiki.wireshark.org/TLS#using-the-pre-master-secret
 
 ### TLS debug logging
 
-Both `lightway-client` and `lightway-server` support a `--tls-debug`
-option when built with their respective `debug` feature enabled. This
-enables TLS's debug logging.
+`lightway-client` supports a `--debug.tls` option and `lightway-server`
+supports a `--tls-debug` option when built with their respective `debug`
+feature enabled. This enables TLS's debug logging.

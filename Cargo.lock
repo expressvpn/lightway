@@ -1948,8 +1948,6 @@ dependencies = [
  "route_manager",
  "schemars 1.2.3",
  "serde",
- "serde-env",
- "serde-inline-default",
  "serde-saphyr",
  "serde_json",
  "serial_test",
@@ -3186,17 +3184,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39a40c4b42106ff317d935f5c6ef68aff7452b591bde03ebc3e6a9c0c55faf0f"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "serde-inline-default"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8189189bb726d2735dbd8a872dfb6c5e6c67c07dc2ece1facb452ff995a270a0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.12",
 ]
 
 [[package]]

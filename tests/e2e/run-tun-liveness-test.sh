@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# e2e test of the client TUN liveness check (`--tun-liveness-timeout`).
+# e2e test of the client TUN liveness check (`--tun.liveness_timeout`).
 #
 # Runs a download through the tunnel, then breaks the client's TUN path while
 # the server keeps sending (TCP retransmits once the client's ACKs stop), and

@@ -23,17 +23,19 @@ TEST:
     ARG SERVER_TUN_MTU=1350
     ARG CLIENT_EXTRA_ARGS=""
     ARG CLIENT_CONFIG_FILE="client_config.yaml"
+    # The option replaces the `connect.servers` list of the config file
+    ARG CLIENT_SERVER_ARGS="--connect.servers.0.server=server:${SERVER_PORT}"
     ARG COMPOSE_FILE="./docker-compose.yml"
     ARG TEST_SCRIPT=./run-simple-test.sh
 
     ARG SERVER_ARGS="--config-file server_config.yaml --log-level trace ${SERVER_EXTRA_ARGS} --bind-address 0.0.0.0:${SERVER_PORT}"
-    ARG CLIENT_ARGS="--config-file ${CLIENT_CONFIG_FILE} --log-level trace ${CLIENT_EXTRA_ARGS} --server server:${SERVER_PORT}"
+    ARG CLIENT_ARGS="--config-file ${CLIENT_CONFIG_FILE} --log.level=trace ${CLIENT_EXTRA_ARGS} ${CLIENT_SERVER_ARGS}"
 
     LET SERVER_ARGS=$SERVER_ARGS
     LET CLIENT_ARGS=$CLIENT_ARGS
     IF [ -n "$MODE" ]
         SET SERVER_ARGS="$SERVER_ARGS --mode=$MODE"
-        SET CLIENT_ARGS="$CLIENT_ARGS --mode=$MODE"
+        SET CLIENT_ARGS="$CLIENT_ARGS --connect.default.mode=$MODE"
     END
 
     ARG CLIENT_IMAGE="(./client+build-container --BACKEND=$BACKEND --EXTRA_FEATURES=$EXTRA_FEATURES --TOKIO_WORKER_THREADS=$CLIENT_TOKIO_WORKER_THREADS --debian=$debian)"
@@ -51,11 +53,11 @@ TEST:
 
 # run-tcp-aes256-test runs e2e test using TCP and AES256 cipher
 run-tcp-aes256-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--cipher aes256"
+    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--connect.default.cipher=aes256"
 
 # run-tcp-chacha20-test runs e2e test using TCP and chacha20 cipher
 run-tcp-chacha20-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--cipher chacha20"
+    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--connect.default.cipher=chacha20"
 
 # run-tcp-pqc-test runs e2e test using TCP and default cipher with PQC enabled
 run-tcp-pqc-test:
@@ -63,7 +65,7 @@ run-tcp-pqc-test:
 
 # run-tcp-pqc-x25519mlkem768-test runs e2e test using TCP with X25519MLKEM768 keyshare
 run-tcp-pqc-x25519mlkem768-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=443 --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768"
+    DO +TEST --MODE=tcp --SERVER_PORT=443 --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--connect.keyshare=x25519mlkem768"
 
 # run-udp-aes256-test runs e2e test using UDP and AES256 cipher
 run-udp-aes256-test:
@@ -71,7 +73,7 @@ run-udp-aes256-test:
 
 # run-udp-chacha20-test runs e2e test using UDP and chacha20 cipher
 run-udp-chacha20-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--cipher chacha20"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--connect.default.cipher=chacha20"
 
 # run-udp-pqc-test runs e2e test using UDP and default cipher with PQC enabled
 run-udp-pqc-test:
@@ -79,7 +81,7 @@ run-udp-pqc-test:
 
 # run-udp-pqc-x25519mlkem768-test runs e2e test using UDP with X25519MLKEM768 keyshare
 run-udp-pqc-x25519mlkem768-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--connect.keyshare=x25519mlkem768"
 
 # run-udp-floating-ip-test runs e2e test of UDP floating IP support
 run-udp-floating-ip-test:
@@ -87,7 +89,7 @@ run-udp-floating-ip-test:
 
 # run-udp-pmtud-test runs e2e test of UDP with PMTUD enabled
 run-udp-pmtud-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--enable-pmtud"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--pmtud.enabled"
 
 # run-tcp-server-mtu-test checks the client grows its TUN to the server MTU
 run-tcp-server-mtu-test:
@@ -100,11 +102,11 @@ run-udp-server-mtu-test:
 
 # run-udp-iouring-server-mtu-test is run-udp-server-mtu-test with io-uring enabled
 run-udp-iouring-server-mtu-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_TUN_MTU=1400 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_EXTRA_ARGS="--enable-tun-iouring" --TEST_SCRIPT="./run-mtu-test.sh 1400"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_TUN_MTU=1400 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_EXTRA_ARGS="--tun.iouring.enabled" --TEST_SCRIPT="./run-mtu-test.sh 1400"
 
 # run-udp-iouring-test runs e2e test using UDP and default cipher with io-uring enabled
 run-udp-iouring-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_EXTRA_ARGS="--enable-tun-iouring"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_EXTRA_ARGS="--tun.iouring.enabled"
 
 # run-udp-tun-offload-test runs e2e test using UDP with server TUN offload (GSO/GRO) enabled
 run-udp-tun-offload-test:
@@ -112,19 +114,19 @@ run-udp-tun-offload-test:
 
 # run-udp-client-tun-offload-test runs e2e test using UDP with client TUN offload (GSO) enabled
 run-udp-client-tun-offload-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--enable-tun-offload"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun.offload.enabled"
 
 # run-udp-both-tun-offload-test runs e2e test using UDP with TUN offload enabled on both peers
 run-udp-both-tun-offload-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-tun-offload" --CLIENT_EXTRA_ARGS="--enable-tun-offload"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-tun-offload" --CLIENT_EXTRA_ARGS="--tun.offload.enabled"
 
 # run-tcp-client-tun-offload-test runs e2e test using TCP with client TUN offload (GSO) enabled
 run-tcp-client-tun-offload-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--enable-tun-offload"
+    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--tun.offload.enabled"
 
 # run-udp-client-batch-receive-test runs e2e test using UDP with batch receive enabled
 run-udp-client-batch-receive-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--enable-batch-receive"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--socket.batch_receive.enabled"
 
 # run-udp-server-batch-receive-test runs e2e test using UDP with batch receive enabled
 run-udp-server-batch-receive-test:
@@ -132,7 +134,7 @@ run-udp-server-batch-receive-test:
 
 # run-udp-server-batch-receive-test runs e2e test using UDP with batch receive enabled
 run-udp-both-batch-receive-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--enable-batch-receive" --SERVER_EXTRA_ARGS="--enable-batch-receive"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--socket.batch_receive.enabled" --SERVER_EXTRA_ARGS="--enable-batch-receive"
 
 # run-udp-server-batch-send-test runs e2e test using UDP with batch send enabled on the server
 run-udp-server-batch-send-test:
@@ -144,24 +146,24 @@ run-udp-server-all-batching-test:
 
 # run-udp-expresslane-test runs e2e test using UDP with expresslane enabled
 run-udp-expresslane-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--enable-expresslane"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--expresslane.enabled"
 
 # run-udp-expresslane-compat-test runs e2e test using UDP with expresslane enabled in either peer
 run-udp-expresslane-compat-test:
     DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-expresslane"
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--enable-expresslane"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--expresslane.enabled"
 
 # run-tcp-iouring-test runs e2e test using TCP and default cipher with io-uring enabled
 run-tcp-iouring-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_EXTRA_ARGS="--enable-tun-iouring"
+    DO +TEST --MODE=tcp --SERVER_PORT=27690 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_EXTRA_ARGS="--tun.iouring.enabled"
 
 # run-udp-keepalive-test runs e2e test of UDP with client using keepalive
 run-udp-keepalive-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--keepalive-interval=2s --keepalive-timeout=6s"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--keepalive.interval=2s --keepalive.timeout=6s"
 
 # run-tcp-keepalive-test runs e2e test of TCP with client using keepalive
 run-tcp-keepalive-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--keepalive-interval=2s --keepalive-timeout=6s"
+    DO +TEST --MODE=tcp --SERVER_PORT=443 --CLIENT_EXTRA_ARGS="--keepalive.interval=2s --keepalive.timeout=6s"
 
 # run-tcp-server-batch-send-test proves the flag is a no-op on stream transports
 run-tcp-server-batch-send-test:
@@ -169,58 +171,58 @@ run-tcp-server-batch-send-test:
 
 # run-udp-single-threaded-test runs e2e test of UDP with server and client using a single Tokio worker thread
 run-udp-single-threaded-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_TOKIO_WORKER_THREADS=1 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_TOKIO_WORKER_THREADS=1 --CLIENT_EXTRA_ARGS="--keepalive-interval=2s --keepalive-timeout=6s --enable-tun-iouring --enable-pmtud"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --SERVER_TOKIO_WORKER_THREADS=1 --SERVER_EXTRA_ARGS="--enable-tun-iouring" --CLIENT_TOKIO_WORKER_THREADS=1 --CLIENT_EXTRA_ARGS="--keepalive.interval=2s --keepalive.timeout=6s --tun.iouring.enabled --pmtud.enabled"
 
 # run-tcp-single-threaded-test runs e2e test of TCP with server and client using a single Tokio worker thread
 run-tcp-single-threaded-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=443 --SERVER_TOKIO_WORKER_THREADS=1 --CLIENT_TOKIO_WORKER_THREADS=1 --CLIENT_EXTRA_ARGS="--keepalive-interval=2s --keepalive-timeout=6s"
+    DO +TEST --MODE=tcp --SERVER_PORT=443 --SERVER_TOKIO_WORKER_THREADS=1 --CLIENT_TOKIO_WORKER_THREADS=1 --CLIENT_EXTRA_ARGS="--keepalive.interval=2s --keepalive.timeout=6s"
 
 # run-tcp-parallel-connect-test runs e2e test of client connecting to multiple wrong servers and one TCP server
 run-tcp-parallel-connect-test:
-    DO +TEST --MODE=tcp --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.tcp.yaml" --TEST_SCRIPT="./run-simple-test.sh server_tcp"
+    DO +TEST --MODE=tcp --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.tcp.yaml" --CLIENT_SERVER_ARGS="" --TEST_SCRIPT="./run-simple-test.sh server_tcp"
 
 # run-udp-parallel-connect-test runs e2e test of client connecting to multiple wrong servers and one UDP server
 run-udp-parallel-connect-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.udp.yaml" --TEST_SCRIPT="./run-simple-test.sh server_udp"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.udp.yaml" --CLIENT_SERVER_ARGS="" --TEST_SCRIPT="./run-simple-test.sh server_udp"
 
 # run-tcp-then-udp-parallel-connect-test runs e2e test of client connecting to a TCP and UDP server, with the TCP server as priority
 run-tcp-then-udp-parallel-connect-test:
-    DO +TEST --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.tcp_then_udp.yaml" --COMPOSE_FILE="docker-compose.parallel_connect.yml" --TEST_SCRIPT="./run-parallel-connect-test.sh server_tcp"
+    DO +TEST --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.tcp_then_udp.yaml" --CLIENT_SERVER_ARGS="" --COMPOSE_FILE="docker-compose.parallel_connect.yml" --TEST_SCRIPT="./run-parallel-connect-test.sh server_tcp"
 
 # run-udp-then-tcp-parallel-connect-test runs e2e test of client connecting to a UDP and TCP server, with the UDP server as priority
 run-udp-then-tcp-parallel-connect-test:
-    DO +TEST --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.udp_then_tcp.yaml" --COMPOSE_FILE="docker-compose.parallel_connect.yml" --TEST_SCRIPT="./run-parallel-connect-test.sh server_udp"
+    DO +TEST --SERVER_PORT=27690 --CLIENT_CONFIG_FILE="parallel_connect/client_config.udp_then_tcp.yaml" --CLIENT_SERVER_ARGS="" --COMPOSE_FILE="docker-compose.parallel_connect.yml" --TEST_SCRIPT="./run-parallel-connect-test.sh server_udp"
 
 # run-token-auth-test runs a test of the token auth
 run-token-auth-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--token eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjQ4ODMxMTM0MTZ9.gb0U7xTwxl7GDeKftKSZvnkkIDnoz8NmzJ4etukCjtZWzA4kSNbt84iTKOE14paRZdfE67tLGfcLsqA9uh-zuA_-ecZbiC4znz2CVVjhD2CIrW_0LQbHRbzYlOozjc108pct-VivtiPr7SqcIgRTjH59HTCDXtgp0kELhhr3NNfYP0-6DtadXQ_Twn2tcC3A-rTpfjwo7HDqnc43niCALXFhqR0F4DkEC3amKuOiP9afQ6dFmWVAzWXWEpQ_kK-EsCeBZ6K89GaF5quIErrV3U_FSwbX8biFB7S8VhkLqCoyabRKKprwp_mi24e91URgGqNvbCrXs2zrJMat-1zUvw" --SERVER_EXTRA_ARGS="--token-rsa-pub-key-pem /token.pub"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--auth.token=eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjQ4ODMxMTM0MTZ9.gb0U7xTwxl7GDeKftKSZvnkkIDnoz8NmzJ4etukCjtZWzA4kSNbt84iTKOE14paRZdfE67tLGfcLsqA9uh-zuA_-ecZbiC4znz2CVVjhD2CIrW_0LQbHRbzYlOozjc108pct-VivtiPr7SqcIgRTjH59HTCDXtgp0kELhhr3NNfYP0-6DtadXQ_Twn2tcC3A-rTpfjwo7HDqnc43niCALXFhqR0F4DkEC3amKuOiP9afQ6dFmWVAzWXWEpQ_kK-EsCeBZ6K89GaF5quIErrV3U_FSwbX8biFB7S8VhkLqCoyabRKKprwp_mi24e91URgGqNvbCrXs2zrJMat-1zUvw" --SERVER_EXTRA_ARGS="--token-rsa-pub-key-pem /token.pub"
 
 # run-udp-fwmark-test runs e2e test using UDP with fwmark set on the outside socket
 run-udp-fwmark-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--fwmark=1698916352"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--socket.fwmark=1698916352"
 
 # run-udp-tun-liveness-*-test run e2e tests of the client TUN liveness check:
 # a dead TUN device must be detected and a healthy one must not trip the check
 run-udp-tun-liveness-read-stall-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun-liveness-timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh read-stall"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun.liveness_timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh read-stall"
 
 run-udp-tun-liveness-link-down-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun-liveness-timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh link-down"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun.liveness_timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh link-down"
 
 run-udp-tun-liveness-healthy-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun-liveness-timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh healthy"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun.liveness_timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh healthy"
 
 # run-udp-tun-liveness-udp-oneway-test documents the known false positive of
 # the TUN liveness check on one-way traffic. Not part of run-all-tests.
 run-udp-tun-liveness-udp-oneway-test:
-    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun-liveness-timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh udp-oneway"
+    DO +TEST --MODE=udp --SERVER_PORT=27690 --CLIENT_EXTRA_ARGS="--tun.liveness_timeout=5s" --TEST_SCRIPT="./run-tun-liveness-test.sh udp-oneway"
 
 # CROSS_COMPAT_TEST runs the full cross-compat matrix for a given backend pair:
 # classical TCP/UDP/UDP+expresslane, plus TCP+PQC and UDP+PQC handshakes.
 #
 # PQC uses X25519MLKEM768. It's the only PQ key share group BoringSSL
 # supports, and the only one selectable through the BoringSSL client's
-# --keyshare CLI (the wolfSSL-only variants are cfg-gated out of the type
+# --connect.keyshare CLI (the wolfSSL-only variants are cfg-gated out of the type
 # at build time). wolfSSL supports it too, so this value is the safe
 # cross-backend choice.
 CROSS_COMPAT_TEST:
@@ -240,19 +242,19 @@ CROSS_COMPAT_TEST:
 
     # Classical UDP + Expresslane
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
-        --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--enable-expresslane" \
+        --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--expresslane.enabled" \
         --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
         --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
 
     # PQC TCP (X25519MLKEM768)
     DO +TEST --MODE=tcp --SERVER_PORT=443 \
-        --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768" \
+        --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--connect.keyshare=x25519mlkem768" \
         --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
         --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
 
     # PQC UDP (X25519MLKEM768)
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
-        --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768" \
+        --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--connect.keyshare=x25519mlkem768" \
         --SERVER_IMAGE="(./server+build-container --BACKEND=$SERVER_BACKEND --debian=$debian)" \
         --CLIENT_IMAGE="(./client+build-container --BACKEND=$CLIENT_BACKEND --debian=$debian)"
 
@@ -264,7 +266,7 @@ run-cross-compat-wolfssl-boringssl:
 
     # PQC TCP (X25519MLKEM768) — the only PQ group both backends speak.
     DO +TEST --MODE=tcp --SERVER_PORT=443 \
-        --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--keyshare x25519mlkem768" \
+        --SERVER_EXTRA_ARGS="--enable-pqc" --CLIENT_EXTRA_ARGS="--connect.keyshare=x25519mlkem768" \
         --SERVER_IMAGE="(./server+build-container --BACKEND=wolfssl --debian=$debian)" \
         --CLIENT_IMAGE="(./client+build-container --BACKEND=boringssl --debian=$debian)"
 
@@ -273,7 +275,7 @@ run-cross-compat-wolfssl-boringssl:
         --CLIENT_IMAGE="(./client+build-container --BACKEND=boringssl --debian=$debian)"
     
     DO +TEST --MODE=udp --SERVER_PORT=27690 \
-        --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--enable-expresslane" \
+        --SERVER_EXTRA_ARGS="--enable-expresslane" --CLIENT_EXTRA_ARGS="--expresslane.enabled" \
         --SERVER_IMAGE="(./server+build-container --BACKEND=wolfssl --debian=$debian)" \
         --CLIENT_IMAGE="(./client+build-container --BACKEND=boringssl --debian=$debian)"
 

@@ -330,17 +330,17 @@ impl Config {
         let mut env_fields = String::new();
         let mut cli_fields = String::new();
 
-        config.apply_with_log(file_patch, |field| {
+        config.apply_with_log(file_patch, |_, field| {
             if field != "unknowns" {
                 file_fields.push_str(&format!(", {field}"))
             }
         });
-        config.apply_with_log(env_patch, |field| {
+        config.apply_with_log(env_patch, |_, field| {
             if field != "unknowns" {
                 env_fields.push_str(&format!(", {field}"))
             }
         });
-        config.apply_with_log(cli_patch, |field| {
+        config.apply_with_log(cli_patch, |_, field| {
             if field != "unknowns" {
                 cli_fields.push_str(&format!(", {field}"))
             }

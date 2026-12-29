@@ -192,7 +192,7 @@ pub(crate) async fn async_lightway_start(
     let server_len = servers.len();
     let tcp_connections_only = servers.iter().all(|s| s.mode.is_tcp());
 
-    let inside_io = setup_tunnel_interface(tun_fd, config.tun_local_ip, config.tun_dns_ip)?;
+    let inside_io = setup_tunnel_interface(tun_fd, config.tun.local_ip, config.tun.dns_ip)?;
 
     let (_network_change_sender, mut network_change_receiver) = tokio::sync::mpsc::channel(1);
 
@@ -216,12 +216,13 @@ pub(crate) async fn async_lightway_start(
                 lightway_client_connect(LightwayClientConnectArgs {
                     instance_id,
                     connect_conf,
-                    sni_header: config.sni_header.clone(),
+                    sni_header: config.connect.sni_header.clone(),
                     socket: outside_sockets[instance_id].take(),
-                    enable_keepalive: config.keepalive_continuous,
-                    enable_expresslane: config.enable_expresslane,
+                    enable_keepalive: config.keepalive.continuous,
+                    enable_expresslane: config.expresslane.enabled,
                     expresslane_keys_rotation_interval: config
-                        .expresslane_keys_rotation_interval
+                        .expresslane
+                        .keys_rotation_interval
                         .into(),
                     online_signal_sender: online_signal_sender.clone(),
                     event_stream_handler: event_handler.clone(),
@@ -234,7 +235,11 @@ pub(crate) async fn async_lightway_start(
         .unzip();
 
     let mut wait_timer_task = tokio::spawn(tokio::time::sleep(
-        config.preferred_connection_wait_interval.into(),
+        config
+            .connect
+            .parallel_connect
+            .preferred_connection_timeout
+            .into(),
     ));
 
     debug!(
@@ -395,14 +400,14 @@ pub(crate) async fn async_lightway_start(
     let inside_io_loop: JoinHandle<uniffi::Result<()>> = tokio::spawn(inside_io_task(
         conn.clone(),
         inside_io,
-        config.tun_dns_ip,
+        config.tun.dns_ip,
         keepalive,
         keepalive_config,
         Duration::ZERO,
     ));
     let mut tun_liveness_loop: JoinHandle<anyhow::Result<()>> = tokio::spawn(tun_liveness_task(
         Arc::downgrade(&conn),
-        config.tun_liveness_timeout.into(),
+        config.tun.liveness_timeout.into(),
     ));
 
     let result = tokio::select! {

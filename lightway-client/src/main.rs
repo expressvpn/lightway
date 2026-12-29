@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use futures::future::join_all;
@@ -53,30 +53,29 @@ fn generate_config(format: ConfigFormat, config_file: &PathBuf) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    if let Some(config_format) = Config::cli_options().generate {
-        return match Config::cli_options().config_file {
-            Some(ref path) => generate_config(config_format, path),
+    let cli = Config::cli();
+    let config_file = cli.config_file.as_ref();
+
+    if let Some(config_format) = cli.generate {
+        return match config_file {
+            Some(path) => generate_config(config_format, path),
             None => Err(anyhow!("Please provide path via --config-file to write")),
         };
     }
 
-    let (mut config, startup_logs) = Config::load(None).await?;
+    let config_file = config_file.ok_or_else(|| anyhow!("Config file not specified"))?;
 
-    validate_configuration_file_path(&config.config_file, Validate::OwnerOnly).with_context(
-        || {
-            format!(
-                "Invalid configuration file {}",
-                config.config_file.display()
-            )
-        },
-    )?;
+    let (mut config, startup_logs) = Config::load(config_file).await?;
+
+    validate_configuration_file_path(config_file, Validate::OwnerOnly)
+        .with_context(|| format!("Invalid configuration file {}", config_file.display()))?;
 
     // NOTE:
     // RootCertificate of TLS library is not a self handled Struct
     // we need keep the PathBuf live outside
     let mut _root_ca_cert_path: Option<PathBuf> = None;
 
-    let level: tracing::level_filters::LevelFilter = config.log_level.into();
+    let level: tracing::level_filters::LevelFilter = config.log.level.into();
     let filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(level.into())
         // https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.Builder.html#method.with_regex
@@ -121,7 +120,7 @@ async fn main() -> Result<()> {
         })?;
     }
 
-    let config_reload_signal = spawn_reload_event_handler(&config, config.config_file.clone());
+    let config_reload_signal = spawn_reload_event_handler(&config, config_file.clone());
 
     let servers = config.take_servers()?;
 
@@ -154,8 +153,8 @@ async fn main() -> Result<()> {
 }
 
 #[cfg(any(unix, windows))]
-async fn reload_config(path: &PathBuf) -> Option<Config> {
-    let (config, logs) = Config::load(Some(path))
+async fn reload_config(path: &Path) -> Option<Config> {
+    let (config, logs) = Config::load(path)
         .await
         .map_err(|e| tracing::error!("Failed to reload config: {e}"))
         .ok()?;
@@ -171,9 +170,9 @@ fn warn_non_reloadable_changes(old: &Config, new: &Config) {
     /// Clone old, overwrite listed fields with new's values, then compare to new.
     /// Any remaining difference means a non-reloadable field changed.
     macro_rules! mask_reloadable {
-        ($old:expr, $new:expr, $($field:ident),+ $(,)?) => {{
+        ($old:expr, $new:expr, $($($field:ident).+),+ $(,)?) => {{
             let mut masked = $old.clone();
-            $(masked.$field = $new.$field.clone();)+
+            $(masked.$($field).+ = $new.$($field).+.clone();)+
             masked
         }};
     }
@@ -184,7 +183,7 @@ fn warn_non_reloadable_changes(old: &Config, new: &Config) {
 
     // List ONLY the fields that CAN be reloaded at runtime.
     // Everything else is automatically caught by the PartialEq check.
-    let masked = mask_reloadable!(old, new, log_level, enable_inside_pkt_encoding);
+    let masked = mask_reloadable!(old, new, log.level, inside_pkt_codec.enabled);
 
     if masked != *new {
         tracing::warn!("Non-reloadable config fields changed (requires restart to take effect)");
