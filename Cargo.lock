@@ -1892,6 +1892,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "serde_with",
  "socket2",
  "test-case",
