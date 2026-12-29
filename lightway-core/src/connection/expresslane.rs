@@ -326,6 +326,35 @@ impl<AppState: Send> Expresslane<AppState> {
     }
 }
 
+/// Expresslane connection state
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExpresslaneState {
+    /// Expresslane not enabled in config
+    #[default]
+    Disabled,
+    /// Server side: Waiting for client to initiate key exchange
+    WaitingForClient,
+    /// Expresslane enabled but handshake not completed
+    Inactive,
+    /// Expresslane enabled and in use
+    Active,
+    /// Expresslane enabled but degraded, falling back to D/TLS
+    Degraded,
+}
+
+impl ExpresslaneState {
+    /// Get string representation of expresslane state
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ExpresslaneState::Disabled => "disabled",
+            ExpresslaneState::WaitingForClient => "waiting_for_client",
+            ExpresslaneState::Inactive => "inactive",
+            ExpresslaneState::Active => "active",
+            ExpresslaneState::Degraded => "degraded",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,34 +501,5 @@ mod tests {
 
         assert!(!xp.time_to_rotate_key());
         assert_eq!(xp.rotate_periodic_gate(), RotateGate::Degraded);
-    }
-}
-
-/// Expresslane connection state
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ExpresslaneState {
-    /// Expresslane not enabled in config
-    #[default]
-    Disabled,
-    /// Server side: Waiting for client to initiate key exchange
-    WaitingForClient,
-    /// Expresslane enabled but handshake not completed
-    Inactive,
-    /// Expresslane enabled and in use
-    Active,
-    /// Expresslane enabled but degraded, falling back to D/TLS
-    Degraded,
-}
-
-impl ExpresslaneState {
-    /// Get string representation of expresslane state
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ExpresslaneState::Disabled => "disabled",
-            ExpresslaneState::WaitingForClient => "waiting_for_client",
-            ExpresslaneState::Inactive => "inactive",
-            ExpresslaneState::Active => "active",
-            ExpresslaneState::Degraded => "degraded",
-        }
     }
 }
