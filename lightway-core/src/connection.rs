@@ -1919,10 +1919,12 @@ impl<AppState: Send> Connection<AppState> {
                     self.handle_auth_request(auth_request)?;
                 }
                 wire::Frame::Data(data) => self.handle_outside_data_packet(data, false)?,
-                wire::Frame::DataFrag(frag) => self.handle_outside_data_fragment(frag, false)?,
+                wire::Frame::DataFrag(frag) => {
+                    self.handle_outside_data_fragment(frag, wire::FrameKind::DataFrag)?
+                }
                 wire::Frame::EncodedData(data) => self.handle_outside_data_packet(data, true)?,
                 wire::Frame::EncodedDataFrag(frag) => {
-                    self.handle_outside_data_fragment(frag, true)?
+                    self.handle_outside_data_fragment(frag, wire::FrameKind::EncodedDataFrag)?
                 }
                 wire::Frame::AuthSuccessWithConfigV4(cfg) => self.handle_auth_response(cfg)?,
                 wire::Frame::AuthFailure(_) => return Err(ConnectionError::Unauthorized),
@@ -2812,16 +2814,19 @@ impl<AppState: Send> Connection<AppState> {
         self.handle_outside_data_bytes(data.data.into_owned(), is_encoded)
     }
 
+    /// Handle one fragment of a fragmented data packet.
     fn handle_outside_data_fragment(
         &mut self,
         frag: wire::DataFrag,
-        is_encoded: bool,
+        kind: wire::FrameKind,
     ) -> ConnectionResult<()> {
         if !matches!(self.state, State::Online) {
             return Err(ConnectionError::InvalidState);
         }
 
-        match self.fragment_map.add_fragment(frag) {
+        let is_encoded = matches!(kind, wire::FrameKind::EncodedDataFrag);
+
+        match self.fragment_map.add_fragment(frag, kind) {
             FragmentMapResult::Complete(data) => {
                 self.handle_outside_data_bytes(data, is_encoded)?;
                 Ok(())

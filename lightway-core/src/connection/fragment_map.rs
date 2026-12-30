@@ -1,10 +1,11 @@
 use std::num::NonZeroU16;
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use lru::LruCache;
 use thiserror::Error;
 
-use crate::wire;
+use crate::{metrics, wire};
 
 /// Result of `FragmentMap::add_fragment`
 pub(crate) enum FragmentMapResult {
@@ -16,11 +17,25 @@ pub(crate) enum FragmentMapResult {
     Err(FragmentMapError),
 }
 
+/// Key for a partial reassembly.
+///
+/// The 16 bit fragment id is the only packet identifier the wire format
+/// carries and the peer chooses it freely. The fragment's own
+/// [`wire::FrameKind`] is part of the key, so fragments of different kinds
+/// are never reassembled into one packet: a
+/// [`wire::FrameKind::DataFrag`] run cannot be closed by an
+/// [`wire::FrameKind::EncodedDataFrag`] (or the reverse), which would route
+/// the finished packet through the wrong path. Keying on the frame kind
+/// rather than on a flag also extends to any further fragment kind without
+/// a change here.
+type FragmentKey = (u16, wire::FrameKind);
+
 /// Track and reconstruct packet fragments
-pub(crate) struct FragmentMap(LruCache<u16, FragmentedPacket>);
+pub(crate) struct FragmentMap(LruCache<FragmentKey, FragmentedPacket>);
 
 impl FragmentMap {
-    pub(crate) const DEFAULT_MAX_ENTRIES: NonZeroU16 = NonZeroU16::new(4096).unwrap();
+    /// Maximum partial reassemblies held at once.
+    pub(crate) const DEFAULT_MAX_ENTRIES: NonZeroU16 = NonZeroU16::new(256).unwrap();
 
     pub(crate) fn new(max_capacity: NonZeroU16) -> Self {
         Self(LruCache::new(max_capacity.into()))
@@ -28,17 +43,21 @@ impl FragmentMap {
 
     /// Add `frag` to the map. If the given packet is now complete then
     /// return it.
-    pub(crate) fn add_fragment(&mut self, frag: wire::DataFrag) -> FragmentMapResult {
-        let id = frag.id;
-        let fp = self.0.get_or_insert_mut(id, FragmentedPacket::new);
+    pub(crate) fn add_fragment(
+        &mut self,
+        frag: wire::DataFrag,
+        kind: wire::FrameKind,
+    ) -> FragmentMapResult {
+        let key = (frag.id, kind);
+        let fp = self.0.get_or_insert_mut(key, FragmentedPacket::new);
+
+        if fp.created.elapsed() > FragmentedPacket::REASSEMBLY_TIMEOUT {
+            *fp = FragmentedPacket::new();
+            metrics::frag_map_stale_discarded();
+        }
 
         if let Err(err) = fp.update(frag) {
-            // No `entry` API for LRU so we must lookup again in
-            // order to remove, which must succeed since we have a
-            // mutable reference to the hash table (via
-            // `self`). The existing value is no longer of
-            // interest so discard
-            self.0.pop(&id).unwrap();
+            self.0.pop(&key).unwrap();
             return FragmentMapResult::Err(err);
         }
 
@@ -46,7 +65,7 @@ impl FragmentMap {
             Some(b) => {
                 // As above we must lookup again. The entry remaining
                 // in the cache has been emptied by `try_complete`.
-                let _ = self.0.pop(&id);
+                let _ = self.0.pop(&key);
                 FragmentMapResult::Complete(b)
             }
             None => FragmentMapResult::Incomplete,
@@ -57,16 +76,47 @@ impl FragmentMap {
 /// Track a single fragmented packet
 struct FragmentedPacket {
     fragments: Vec<Fragment>,
+    /// Bytes accepted into `fragments`.
+    bytes: usize,
+    /// Wire fragments accepted into `fragments`.
+    chunks: usize,
+    /// When the first fragment arrived, for the reassembly deadline.
+    created: Instant,
 }
 
 impl FragmentedPacket {
+    /// Maximum time a partial packet may wait for its remaining fragments.
+    const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// Maximum bytes one reassembly may hold.
+    const MAX_PACKET_BYTES: usize = u16::MAX as usize;
+
+    /// Maximum wire fragments one reassembly may hold.
+    const MAX_CHUNKS: usize = 64;
+
     fn new() -> Self {
         Self {
             fragments: Vec::with_capacity(4),
+            bytes: 0,
+            chunks: 0,
+            created: Instant::now(),
         }
     }
 
     fn update(&mut self, frag: wire::DataFrag) -> Result<()> {
+        if self.chunks == Self::MAX_CHUNKS {
+            return Err(FragmentMapError::TooManyFragments);
+        }
+        self.bytes += frag.data.len();
+        if self.bytes > Self::MAX_PACKET_BYTES {
+            return Err(FragmentMapError::TooLarge);
+        }
+        self.insert_fragment(frag)?;
+        self.chunks += 1;
+        Ok(())
+    }
+
+    fn insert_fragment(&mut self, frag: wire::DataFrag) -> Result<()> {
         if frag.data.is_empty() {
             return Err(FragmentMapError::Empty);
         }
@@ -222,6 +272,10 @@ pub enum FragmentMapError {
     LastFragmentBeforeCurrentTail,
     #[error("Fragment is after last fragment")]
     AfterLast,
+    #[error("Reassembled packet is larger than a packet may be")]
+    TooLarge,
+    #[error("Reassembly holds too many fragments")]
+    TooManyFragments,
 }
 
 pub(crate) type Result<T> = std::result::Result<T, FragmentMapError>;
@@ -529,32 +583,38 @@ mod tests {
         let mut fmap = FragmentMap::new(NonZeroU16::new(1).unwrap());
 
         let r = fmap
-            .add_fragment(wire::DataFrag {
-                id,
-                offset: 0,
-                more_fragments: true,
-                data: b"aaaaaaaa"[..].into(),
-            })
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 0,
+                    more_fragments: true,
+                    data: b"aaaaaaaa"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
             .unwrap();
         assert!(r.is_none(), "Packet should be incomplete");
         assert!(
-            fmap.0.contains(&id),
+            fmap.0.contains(&(id, wire::FrameKind::DataFrag)),
             "Partial packet should remain in cache"
         );
 
         let r = fmap
-            .add_fragment(wire::DataFrag {
-                id,
-                offset: 8,
-                more_fragments: false,
-                data: b"bbbbbbbb"[..].into(),
-            })
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 8,
+                    more_fragments: false,
+                    data: b"bbbbbbbb"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
             .unwrap()
             .expect("Complete packet");
 
         assert_eq!(r, b"aaaaaaaabbbbbbbb"[..]);
         assert!(
-            !fmap.0.contains(&id),
+            !fmap.0.contains(&(id, wire::FrameKind::DataFrag)),
             "Complete packet should be removed from cache"
         )
     }
@@ -565,32 +625,273 @@ mod tests {
         let mut fmap = FragmentMap::new(NonZeroU16::new(1).unwrap());
 
         let r = fmap
-            .add_fragment(wire::DataFrag {
-                id,
-                offset: 0,
-                more_fragments: true,
-                data: b"aaaaaaaabbbbbbbb"[..].into(),
-            })
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 0,
+                    more_fragments: true,
+                    data: b"aaaaaaaabbbbbbbb"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
             .unwrap();
         assert!(r.is_none(), "Packet should be incomplete");
         assert!(
-            fmap.0.contains(&id),
+            fmap.0.contains(&(id, wire::FrameKind::DataFrag)),
             "Partial packet should remain in cache"
         );
 
         let e = fmap
-            .add_fragment(wire::DataFrag {
-                id,
-                offset: 8,
-                more_fragments: false,
-                data: b"bbbbbb"[..].into(),
-            })
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 8,
+                    more_fragments: false,
+                    data: b"bbbbbb"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
             .unwrap_err();
         assert!(matches!(e, FragmentMapError::Overlapping));
 
         assert!(
-            !fmap.0.contains(&id),
+            !fmap.0.contains(&(id, wire::FrameKind::DataFrag)),
             "Packet should be removed from cache on error"
+        );
+    }
+
+    /// Push an entry past its reassembly deadline.
+    fn backdate(fmap: &mut FragmentMap, key: FragmentKey) {
+        let fp = fmap.0.get_mut(&key).expect("entry is present");
+        fp.created = fp
+            .created
+            .checked_sub(FragmentedPacket::REASSEMBLY_TIMEOUT * 2)
+            .expect("clock is past the deadline");
+    }
+
+    /// Packet A loses its head, leaving its tail orphaned under `id`. When
+    /// `id` recurs, packet B's head must start a new reassembly instead of
+    /// being prepended to A's tail and delivered as one packet.
+    #[test]
+    fn stale_tail_does_not_complete_a_new_packet_head() {
+        let id = 4242;
+        let mut fmap = FragmentMap::new(FragmentMap::DEFAULT_MAX_ENTRIES);
+
+        let r = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 8,
+                    more_fragments: false,
+                    data: b"AAAAAAAA"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap();
+        assert!(r.is_none(), "Packet should be incomplete");
+
+        backdate(&mut fmap, (id, wire::FrameKind::DataFrag));
+
+        let r = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 0,
+                    more_fragments: true,
+                    data: b"BBBBBBBB"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap();
+        assert!(r.is_none(), "Stale tail must not complete the new head");
+        assert_eq!(
+            fmap.0
+                .peek(&(id, wire::FrameKind::DataFrag))
+                .unwrap()
+                .debug_string(),
+            "8: { 0..8 = BBBBBBBB }",
+            "New packet should start a fresh reassembly"
+        );
+    }
+
+    /// Packet A loses its tail, leaving its head orphaned under `id`. When
+    /// `id` recurs, packet B's tail must not close A's head.
+    #[test]
+    fn stale_head_does_not_complete_a_new_packet_tail() {
+        let id = 4242;
+        let mut fmap = FragmentMap::new(FragmentMap::DEFAULT_MAX_ENTRIES);
+
+        let r = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 0,
+                    more_fragments: true,
+                    data: b"AAAAAAAA"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap();
+        assert!(r.is_none(), "Packet should be incomplete");
+
+        backdate(&mut fmap, (id, wire::FrameKind::DataFrag));
+
+        let r = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 8,
+                    more_fragments: false,
+                    data: b"BBBBBBBB"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap();
+        assert!(
+            r.is_none(),
+            "Stale head must not be completed by the new tail"
+        );
+        assert_eq!(
+            fmap.0
+                .peek(&(id, wire::FrameKind::DataFrag))
+                .unwrap()
+                .debug_string(),
+            "8: { 8..16 = BBBBBBBB. }",
+            "New packet should start a fresh reassembly"
+        );
+    }
+
+    /// An encoded fragment and a plain fragment sharing an id belong to
+    /// different packets and must not be reassembled together.
+    #[test]
+    fn encoded_and_plain_fragments_do_not_share_a_reassembly() {
+        let id = 9001;
+        let mut fmap = FragmentMap::new(FragmentMap::DEFAULT_MAX_ENTRIES);
+
+        let r = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 0,
+                    more_fragments: true,
+                    data: b"aaaaaaaa"[..].into(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap();
+        assert!(r.is_none(), "Packet should be incomplete");
+
+        let r = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: 8,
+                    more_fragments: false,
+                    data: b"bbbbbbbb"[..].into(),
+                },
+                wire::FrameKind::EncodedDataFrag,
+            )
+            .unwrap();
+        assert!(r.is_none(), "Encoded tail must not close the plain run");
+        assert!(fmap.0.contains(&(id, wire::FrameKind::DataFrag)));
+        assert!(fmap.0.contains(&(id, wire::FrameKind::EncodedDataFrag)));
+    }
+
+    /// Eight byte aligned offsets let a peer send fragments that are all
+    /// contiguous, so they merge into one run and the byte cap stays far
+    /// away. The fragment count is what bounds the receive buffers they
+    /// pin, and the scan each new fragment costs.
+    #[test]
+    fn reassembly_with_too_many_fragments_is_rejected() {
+        let id = 7;
+        let mut fmap = FragmentMap::new(FragmentMap::DEFAULT_MAX_ENTRIES);
+        let data: Bytes = vec![b'x'; 8].into();
+
+        for i in 0..FragmentedPacket::MAX_CHUNKS {
+            let r = fmap
+                .add_fragment(
+                    wire::DataFrag {
+                        id,
+                        offset: i * data.len(),
+                        more_fragments: true,
+                        data: data.clone(),
+                    },
+                    wire::FrameKind::DataFrag,
+                )
+                .unwrap();
+            assert!(r.is_none(), "Packet should be incomplete");
+        }
+
+        let fp = fmap
+            .0
+            .peek(&(id, wire::FrameKind::DataFrag))
+            .expect("entry is present");
+        assert_eq!(fp.fragments.len(), 1, "Every fragment merged into one run");
+        assert_eq!(
+            fp.bytes,
+            FragmentedPacket::MAX_CHUNKS * data.len(),
+            "Byte cap is nowhere near reached"
+        );
+
+        let e = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset: FragmentedPacket::MAX_CHUNKS * data.len(),
+                    more_fragments: true,
+                    data: data.clone(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap_err();
+        assert!(matches!(e, FragmentMapError::TooManyFragments));
+        assert!(
+            !fmap.0.contains(&(id, wire::FrameKind::DataFrag)),
+            "Packet should be removed from cache"
+        );
+    }
+
+    /// A reassembly may not grow past the largest packet a peer can send,
+    /// which also bounds the memory one entry can hold.
+    #[test]
+    fn reassembly_larger_than_a_packet_is_rejected() {
+        let id = 1234;
+        let mut fmap = FragmentMap::new(FragmentMap::DEFAULT_MAX_ENTRIES);
+        let data: Bytes = vec![b'x'; 8192].into();
+        let mut offset = 0;
+
+        // Fill the entry up to the limit, leaving the run incomplete.
+        while offset + data.len() <= FragmentedPacket::MAX_PACKET_BYTES {
+            let r = fmap
+                .add_fragment(
+                    wire::DataFrag {
+                        id,
+                        offset,
+                        more_fragments: true,
+                        data: data.clone(),
+                    },
+                    wire::FrameKind::DataFrag,
+                )
+                .unwrap();
+            assert!(r.is_none(), "Packet should be incomplete");
+            offset += data.len();
+        }
+
+        let e = fmap
+            .add_fragment(
+                wire::DataFrag {
+                    id,
+                    offset,
+                    more_fragments: true,
+                    data: data.clone(),
+                },
+                wire::FrameKind::DataFrag,
+            )
+            .unwrap_err();
+        assert!(matches!(e, FragmentMapError::TooLarge));
+        assert!(
+            !fmap.0.contains(&(id, wire::FrameKind::DataFrag)),
+            "Oversized packet should be removed from cache"
         );
     }
 }

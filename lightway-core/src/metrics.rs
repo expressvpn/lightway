@@ -19,6 +19,8 @@ static METRIC_RECEIVED_ENCODING_REQ_WITH_TCP: LazyLock<Counter> =
     LazyLock::new(|| counter!("received_encoding_req_with_tcp"));
 static METRIC_RECEIVED_RECONDING_RES_AS_SERVER: LazyLock<Counter> =
     LazyLock::new(|| counter!("received_encoding_res_as_server"));
+static METRIC_FRAG_MAP_STALE_DISCARDED: LazyLock<Counter> =
+    LazyLock::new(|| counter!("frag_map_stale_discarded"));
 
 static TLS_PROTOCOL_VERSION_LABEL: &str = "tls_protocol_version";
 
@@ -55,6 +57,11 @@ static METRIC_GSO_BATCH_SKIPPED: LazyLock<Counter> =
 /// [`crate::Connection`] has allocated its [`crate::Connection::fragment_map`]
 pub(crate) fn connection_alloc_frag_map() {
     METRIC_CONNECTION_ALLOC_FRAG_MAP.increment(1);
+}
+
+/// A partial reassembly was discarded because it passed its deadline
+pub(crate) fn frag_map_stale_discarded() {
+    METRIC_FRAG_MAP_STALE_DISCARDED.increment(1);
 }
 
 /// TLS library returned [`crate::tls::Poll::AppData`] which is not expected with

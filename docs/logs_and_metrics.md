@@ -29,7 +29,8 @@ Lightway server also supports metrics to monitor. The following are the metrics 
 | conn_accept_failed | server | Counter | A new connection could not be accepted |
 | connection_accept_proxy_header_failed | server | Counter | A new connection did cnot present a valid PROXY header |
 | conn_create_failed | server | Counter | A new connection could not be created |
-| conn_alloc_frag_map | core | Counter | A connection has used a fragmented data packet.<br>Therefore the 2M FragmentMap has been allocated |
+| conn_alloc_frag_map | core | Counter | A connection has used a fragmented data packet.<br>Therefore the FragmentMap has been allocated |
+| frag_map_stale_discarded | core | Counter | A partial reassembly was discarded because it passed its deadline.<br><br>Expected to be non-zero only when fragments are lost in flight, or when a peer reuses a fragment id |
 | tls_appdata | core | Counter | An AppData result occurred during a TLS operation.<br><br>Given current configuration we do not expect this to be non-zero |
 | session_id_mismatch | core | Counter | Server has received a mismatched session_id in the header after the packet content has been validated <br><br>Should generally be expected to happen rarely|
 | received_encoding_req_non_online | core | Counter | Server received an encoding request when the Connection state is not Online |
