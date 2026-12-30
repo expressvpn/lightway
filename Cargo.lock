@@ -1878,7 +1878,6 @@ dependencies = [
  "bytes",
  "cfg_aliases",
  "clap",
- "educe",
  "fs-mistrust",
  "io-uring",
  "ipnet",

@@ -146,7 +146,7 @@ test-wolfssl:
     DO lib-rust+CARGO --args="test"
 
     # Run only privileged tests with sudo permissions
-    RUN --privileged cargo test --package lightway-client test_privileged -- --ignored
+    RUN --privileged cargo test --package lightway-app-utils --package lightway-client test_privileged -- --ignored
 
 # test-boringssl runs the unit/integration test suite with the boringssl backend.
 # We test each backend-aware crate explicitly (workspace-level `cargo test` cannot
@@ -161,7 +161,7 @@ test-boringssl:
     DO lib-rust+CARGO --args="test -p lightway-server --no-default-features --features boringssl"
 
     # Run only privileged tests with sudo permissions
-    RUN --privileged cargo test --package lightway-client --no-default-features --features boringssl test_privileged -- --ignored
+    RUN --privileged cargo test --package lightway-app-utils --package lightway-client --no-default-features --features boringssl test_privileged -- --ignored
 
 # test-miri runs tests for modules which make use of `unsafe` under Miri.
 test-miri:
@@ -187,7 +187,7 @@ test-cross-arm64-wolfssl:
     DO lib-rust+CARGO --args="test --target=$target -p lightway-core -p lightway-client -p lightway-server -p lightway-app-utils"
 
     # Run only privileged tests with sudo permissions
-    RUN --privileged cargo test --package lightway-client --target=$target test_privileged -- --ignored
+    RUN --privileged cargo test --package lightway-app-utils --package lightway-client --target=$target test_privileged -- --ignored
 
 # test-cross-riscv64-wolfssl cross-compiles to riscv64 with the wolfssl backend.
 test-cross-riscv64-wolfssl:
@@ -200,7 +200,7 @@ test-cross-riscv64-wolfssl:
     DO lib-rust+CARGO --args="test --target=$target -p lightway-core -p lightway-client -p lightway-server -p lightway-app-utils"
 
     # Run only privileged tests with sudo permissions
-    RUN --privileged cargo test --package lightway-client --target=$target test_privileged -- --ignored
+    RUN --privileged cargo test --package lightway-app-utils --package lightway-client --target=$target test_privileged -- --ignored
 
 # e2e-wolfssl runs all end-to-end tests with the wolfSSL backend, must be run with `--allow-privileged`
 e2e-wolfssl:
@@ -224,7 +224,7 @@ coverage:
     
     # Run privileged tests with sudo for coverage
     RUN --privileged --mount=$EARTHLY_RUST_CARGO_HOME_CACHE --mount=$EARTHLY_RUST_TARGET_CACHE \
-        cargo llvm-cov test --package lightway-client test_privileged --no-report -- --ignored
+        cargo llvm-cov test --package lightway-app-utils --package lightway-client test_privileged --no-report -- --ignored
     
     # Generate final coverage report including all tests
     RUN --mount=$EARTHLY_RUST_CARGO_HOME_CACHE --mount=$EARTHLY_RUST_TARGET_CACHE \
