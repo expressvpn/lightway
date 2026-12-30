@@ -1892,6 +1892,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "serde_with",
  "socket2",
  "test-case",
@@ -1947,8 +1948,6 @@ dependencies = [
  "route_manager",
  "schemars 1.2.3",
  "serde",
- "serde-env",
- "serde-inline-default",
  "serde-saphyr",
  "serde_json",
  "serial_test",
@@ -3188,17 +3187,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde-inline-default"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8189189bb726d2735dbd8a872dfb6c5e6c67c07dc2ece1facb452ff995a270a0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.12",
-]
-
-[[package]]
 name = "serde-saphyr"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3500,18 +3488,18 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "struct-patch"
-version = "0.14.5"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819fe5736196d19a825aef0d730e964d9a0f7316e1f3602d6f78d91dbe6f6fe4"
+checksum = "ed2608020cc296cd57216b914fda1e8f8611e7b98537d0846d2847f5bf5997c3"
 dependencies = [
  "struct-patch-derive",
 ]
 
 [[package]]
 name = "struct-patch-derive"
-version = "0.14.5"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "094bdcfd3b95404cdf2716dc183a6621c260d47404cc58d95b2fafe1386f13ce"
+checksum = "0e17b3d4150fa877451ed15299b87db51426e9e3d06ebcea5f993db400d4986b"
 dependencies = [
  "proc-macro2",
  "quote",

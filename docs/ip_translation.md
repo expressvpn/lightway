@@ -17,16 +17,16 @@ Lightway server has following CLI config (Ref: [lightway-server/src/args.rs](../
 - `lightway_server_ip`, `lightway_client_ip`, `lightway_dns_ip`- These are the values which will be sent to the client in the network config message.
 
 
-Lightway client has following CLI configs (Ref: [lightway-client/src/args.rs](../lightway-client/src/args.rs)):
-- `tun_local_ip` - This IP address will be configured on the client tunnel interface
-- `tun_peer_ip` - Virtual peer IP used as default route
-- `tun_dns_ip` - Virtual DNS IP to use. This will be changed to actual DNS IP address inside the client
+Lightway client has following configs in the `tun` group (Ref: [lightway-client/src/config.rs](../lightway-client/src/config.rs)):
+- `tun.local_ip` - This IP address will be configured on the client tunnel interface
+- `tun.peer_ip` - Virtual peer IP used as default route
+- `tun.dns_ip` - Virtual DNS IP to use. This will be changed to actual DNS IP address inside the client
 
 
 Due to this IP translation, even though client and server tunnel will be in different IP network, it still behaves as it is on the same network.
 
 ###   Steps during connection: 
-1. Client on startup sets the configured tun_local_ip as tunnel interface IP and uses tun_peer_ip as default route (100.64.0.6)
+1. Client on startup sets the configured `tun.local_ip` as tunnel interface IP and uses `tun.peer_ip` as default route (100.64.0.6)
 1. Client then connects to the server, and authenticate itself
 1. Once the authentication succeeded, server allocates one internal IP address to the client from its ip_pool (10.125.68.123)
 1. Server then sends the static network config message based on server configuration (ex: 10.125.0.6)  Note: So essentially all clients will receive the same network config message. But each client will be mapped to a unique internal IP, which is visible only inside the server
@@ -113,7 +113,7 @@ block-beta
 
 ### Packet flow steps (as marked yellow in above picture):
 1. When we start a ping from the client device to an IP say 1.2.3.4, client OS creates a ICMP packet with src IP as tunnel IP and destination IP as actual desctination (since default route will be pointing towards tunnel) and sends the packet to the tunel interface.
-1. ICMP packet will then be received by the LightwayClient. It then updates the source IP of the ICMP packet to tun_local_ip from server's network config message. The packet is then passed to lightway-core
+1. ICMP packet will then be received by the LightwayClient. It then updates the source IP of the ICMP packet to `tun.local_ip` from server's network config message. The packet is then passed to lightway-core
 1. Lightway-core then encapsulates the ICMP packet inside TLS/DTLS connection and forwards it to Lightway-server device
 1. Lightway-core on receiving the packet, decapsulates the packet and try to forward the packet to server's tunnel interface
 1. Server which provides the tun_write modifies the source IP address of ICMP packet to internal IP assigned to this client

@@ -7,7 +7,7 @@ Parallel connect allows the client to connect to multiple servers simultaneously
 The client:
 1. Launches connections to all servers simultaneously
 2. Waits for first connection to reach `State::Online`
-3. Optionally waits for more connections (`preferred_connection_wait_interval`)
+3. Optionally waits for more connections (`connect.parallel_connect.preferred_connection_timeout`)
 4. Selects best connection by priority order
 5. Terminates unused connections
 
@@ -15,18 +15,19 @@ The client:
 
 ### Multiple Server Configuration
 
-Servers are configured as an array in the client configuration file:
+Servers are configured as an array in the `connect` group of the client configuration file:
 
 ```yaml
-servers:
-  - server: primary.example.com:443
-    mode: tcp
-    server_dn: primary.example.com
-    cipher: aes256
-  - server: backup.example.com:443
-    mode: tcp
-    server_dn: backup.example.com
-    cipher: aes256
+connect:
+  servers:
+    - server: primary.example.com:443
+      mode: tcp
+      server_dn: primary.example.com
+      cipher: aes256
+    - server: backup.example.com:443
+      mode: tcp
+      server_dn: backup.example.com
+      cipher: aes256
 ```
 
 Server options:
@@ -34,54 +35,48 @@ Server options:
 - `mode`: `tcp` or `udp`
 - `server_dn`: Domain name for TLS validation
 - `cipher`: Encryption cipher
+- `outside_mtu`: Outside (wire) MTU
+- `ca_cert`: CA certificate, as a path or as the content
+- `auth`: Credentials (`user`, `password`, `token`)
 
-### Backward Compatibility
+### Default Values of a Server
 
-The parallel connect feature is fully backward compatible with existing configurations:
-
-#### Single Server Fallback
-
-If the `servers` array is empty or not provided, the client automatically falls back to using the legacy single-server configuration parameters:
-
-```yaml
-# Legacy single-server configuration (still supported)
-server: example.com:443
-mode: tcp
-server_dn: example.com
-cipher: aes256
-tun_name: lightway
-tun_local_ip: 100.64.0.6
-tun_peer_ip: 100.64.0.5
-tun_dns_ip: 100.64.0.1
-```
-
-This ensures existing deployments continue to work without modification.
-
-#### Mixed Configuration Handling
-
-The client prioritizes the `servers` array when present. If both `servers` and legacy parameters are provided, the legacy parameters are ignored:
+Only `server` is necessary in an entry. Each other option takes its value from `connect.default`, if the entry does not set it:
 
 ```yaml
-# This configuration uses only the servers array
-servers:
-  - server: primary.example.com:443
+connect:
+  default:
     mode: tcp
-    server_dn: primary.example.com
+    server_dn: example.com
     cipher: aes256
-
-# These legacy parameters are ignored when servers array is present
-server: ignored.example.com:443
-mode: udp
-server_dn: ignored.example.com
+  servers:
+    - server: primary.example.com:443
+    - server: backup.example.com:27690
+      mode: udp
 ```
 
-
-### Preferred Connection Wait Interval
-
-The `preferred_connection_wait_interval` setting controls how long to wait for preferred (or first connection in servers array) connection, before selecting the best connection:
+Credentials are one unit. If an entry has an `auth` group, the client uses only that group. If an entry has no `auth` group, the client uses the top-level `auth` group:
 
 ```yaml
-preferred_connection_wait_interval: 2s  # Wait 2 seconds for preferred connection
+auth:
+  user: user
+  password: password
+connect:
+  servers:
+    - server: primary.example.com:443
+    - server: backup.example.com:443
+      auth:
+        token: example-token
+```
+
+### Preferred Connection Timeout
+
+The `preferred_connection_timeout` setting controls how long to wait for preferred (or first connection in servers array) connection, before selecting the best connection:
+
+```yaml
+connect:
+  parallel_connect:
+    preferred_connection_timeout: 2s  # Wait 2 seconds for preferred connection
 ```
 
 - **0s** (default): Select the first connection that comes online immediately
@@ -99,11 +94,13 @@ Selection algorithm:
 
 Given this server configuration:
 ```yaml
-servers:
-  - server: primary.example.com:443    # Index 0 (preferred connection)
-  - server: secondary.example.com:443  # Index 1
-  - server: tertiary.example.com:443   # Index 2 (lowest priority)
-preferred_connection_wait_interval: 1s
+connect:
+  parallel_connect:
+    preferred_connection_timeout: 1s
+  servers:
+    - server: primary.example.com:443    # Index 0 (preferred connection)
+    - server: secondary.example.com:443  # Index 1
+    - server: tertiary.example.com:443   # Index 2 (lowest priority)
 ```
 
 **Scenario 1**: Preferred connection connects first
@@ -153,28 +150,6 @@ When the best connection is chosen, all other connections will be sent a stop si
 - **Stop signals**: Propagated to all connections
 - **Network changes**: Handled per-connection by type
 - **Timeouts**: Independent keepalive handling
-
-## Configuration Migration
-
-### From Single Server
-
-**Before** (single server configuration):
-```yaml
-server: example.com:443
-mode: tcp
-server_dn: example.com
-cipher: aes256
-```
-
-**After** (parallel connect):
-```yaml
-servers:
-  - server: example.com:443
-    mode: tcp 
-    server_dn: example.com
-    cipher: aes256
-```
-
 
 ## Performance Considerations
 
