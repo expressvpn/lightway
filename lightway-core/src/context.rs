@@ -27,14 +27,16 @@ cfg_select! {
 /// Expresslane encrypts with AES-GCM, which is slow without hardware
 /// support, so it is only enabled when the CPU accelerates AES-GCM.
 fn expresslane_supported() -> bool {
-    static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+    static LOG_ONCE: std::sync::Once = std::sync::Once::new();
 
     let supported = cpu::aes_gcm_accelerated();
-    if !supported {
-        WARN_ONCE.call_once(|| {
+    LOG_ONCE.call_once(|| {
+        if supported {
+            tracing::info!("Expresslane uses {}", crate::wire::aes_gcm_type_name());
+        } else {
             tracing::warn!("CPU lacks AES-GCM acceleration, disabling expresslane");
-        });
-    }
+        }
+    });
     supported
 }
 
@@ -512,6 +514,7 @@ mod tests {
 
     fn client_builder() -> ClientContextBuilder<()> {
         let transport = crate::TlsClientFactory::builder(
+            crate::TlsLibrary::default(),
             ConnectionType::Datagram,
             crate::RootCertificate::PemBuffer(include_bytes!("../../tests/certs/ca.crt")),
         )

@@ -225,6 +225,7 @@ impl OutsideIOSendCallback for TestStreamSock {
 }
 
 pub struct TestServerConfig<'a> {
+    pub libraries: Libraries,
     pub auth: Arc<TestAuth>,
     pub pqc: PQCrypto,
     pub expresslane: Option<std::time::Duration>,
@@ -237,6 +238,7 @@ pub struct TestServerConfig<'a> {
 
 pub async fn server<S: TestSock>(sock: Arc<S>, config: TestServerConfig<'_>) {
     let TestServerConfig {
+        libraries,
         auth,
         pqc,
         expresslane,
@@ -260,6 +262,7 @@ pub async fn server<S: TestSock>(sock: Arc<S>, config: TestServerConfig<'_>) {
 
     let connection_type = sock.connection_type();
     let transport = TlsServerFactory::new(
+        libraries.server,
         connection_type,
         server_cert,
         server_key,
@@ -320,7 +323,7 @@ pub async fn server<S: TestSock>(sock: Arc<S>, config: TestServerConfig<'_>) {
                 // this currently returns None.
                 // When this is fixed this will fail, replace `if let` with `unwrap`.
                 if let Some(curve) = conn.current_curve() {
-                    assert_eq!(curve, pqc.expected_curve());
+                    assert_eq!(curve, pqc.expected_curve(libraries, libraries.server));
                 }
             },
 
@@ -438,6 +441,7 @@ pub enum ClientTestState {
 }
 
 pub struct TestClientConfig<'a> {
+    pub libraries: Libraries,
     pub cipher: Option<Cipher>,
     pub pqc: PQCrypto,
     pub server_dn: Option<&'a str>,
@@ -449,6 +453,7 @@ pub struct TestClientConfig<'a> {
 
 pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
     let TestClientConfig {
+        libraries,
         cipher,
         pqc,
         server_dn,
@@ -477,7 +482,7 @@ pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
 
     let state = ConnectionState { ticker };
 
-    let transport = TlsClientFactory::builder(sock.connection_type(), ca_cert)
+    let transport = TlsClientFactory::builder(libraries.client, sock.connection_type(), ca_cert)
         .unwrap()
         .when_some(cipher, |b, cipher| b.with_cipher(cipher).unwrap())
         .enable_pq_crypto()
@@ -603,7 +608,7 @@ pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
                 assert_eq!(&buf[..], message_packet[..].as_ref());
 
                 let curve = client.current_curve().unwrap();
-                assert_eq!(curve, pqc.expected_curve());
+                assert_eq!(curve, pqc.expected_curve(libraries, libraries.client));
 
                 // All done!
                 println!("Client: Disconnecting");
@@ -709,6 +714,13 @@ pub async fn client<S: TestSock>(sock: Arc<S>, config: TestClientConfig<'_>) {
     }
 }
 
+/// The TLS library of each side.
+#[derive(Clone, Copy, Default)]
+pub struct Libraries {
+    pub client: TlsLibrary,
+    pub server: TlsLibrary,
+}
+
 #[derive(Clone, Copy)]
 pub struct PQCrypto {
     pub server_pqc: bool,
@@ -724,30 +736,29 @@ impl PQCrypto {
         self.keyshare
     }
 
-    pub fn expected_curve(&self) -> &str {
-        cfg_if::cfg_if! {
-            if #[cfg(boringssl)] {
-                if !self.server_pqc {
-                    "P-256"
-                } else {
-                    // BoringSSL only exposes X25519MLKEM768 as a PQ key share group.
-                    // P521 hybrids and other ML-KEM variants are not supported.
-                    "X25519MLKEM768"
-                }
-            } else {
-                if !self.server_pqc {
-                    "SECP256R1"
-                } else {
-                    match self.keyshare {
-                        Some(KeyShare::P521MLKEM1024) => "SecP521r1MLKEM1024",
-                        Some(KeyShare::X25519MLKEM768) => "X25519MLKEM768",
-                        // Test cases should always set a keyshare when server_pqc is on;
-                        // None falls back to KeyShare::default(), which on wolfSSL is
-                        // P521MLKEM1024.
-                        None => "SecP521r1MLKEM1024",
-                    }
-                }
-            }
+    /// The negotiated curve, as `reporter` names it.
+    pub fn expected_curve(&self, libraries: Libraries, reporter: TlsLibrary) -> &str {
+        if !self.server_pqc {
+            return match reporter {
+                #[cfg(boringssl)]
+                TlsLibrary::Boringssl => "P-256",
+                #[cfg(wolfssl)]
+                TlsLibrary::Wolfssl => "SECP256R1",
+            };
+        }
+        match libraries.server {
+            // BoringSSL only exposes X25519MLKEM768 as a PQ key share group.
+            // P521 hybrids and other ML-KEM variants are not supported.
+            #[cfg(boringssl)]
+            TlsLibrary::Boringssl => "X25519MLKEM768",
+            #[cfg(wolfssl)]
+            TlsLibrary::Wolfssl => match self.keyshare {
+                Some(KeyShare::P521MLKEM1024) => "SecP521r1MLKEM1024",
+                Some(KeyShare::X25519MLKEM768) => "X25519MLKEM768",
+                // Test cases should always set a keyshare when server_pqc is on;
+                // None falls back to the wolfSSL default, P521MLKEM1024.
+                None => "SecP521r1MLKEM1024",
+            },
         }
     }
 }
@@ -756,7 +767,7 @@ impl Default for PQCrypto {
     fn default() -> Self {
         Self {
             server_pqc: true,
-            keyshare: Some(KeyShare::default()),
+            keyshare: Some(TlsLibrary::default().default_key_share()),
         }
     }
 }

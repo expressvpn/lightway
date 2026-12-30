@@ -13,7 +13,7 @@ This repository contains multiple crates as follows:
  - lightway-core - Core VPN protocol library
  - lightway-client - Client application
  - lightway-server - Server application
- - lightway-boring - BoringSSL-backed TLS/DTLS layer (optional TLS backend, see [TLS backends](#tls-backends))
+ - lightway-boring - BoringSSL TLS/DTLS layer (alternative TLS library, see [TLS libraries](#tls-libraries))
 
 In addition there is:
 
@@ -32,26 +32,24 @@ Both x86_64 and arm64 platforms are supported and built as part of CI.
 
 Support for other platforms will be added soon.
 
-## TLS backends
+## TLS libraries
 
-Lightway supports two TLS/DTLS backends, selected at compile time via cargo
-features:
+Lightway supports two TLS/DTLS libraries. The client and the server select
+one of the libraries that the build includes at startup:
 
- - **wolfSSL** (default) - the main, recommended backend. Enabled by the
+ - **wolfSSL** (default) - the main, recommended library. Enabled by the
    `wolfssl` feature (on by default).
- - **BoringSSL** - now supported as an alternative backend, provided by the
-   `lightway-boring` crate. Enabled by the `boringssl` feature.
+ - **BoringSSL** - now supported as an alternative library, provided by the
+   `lightway-boring` crate. Enabled by the `boringssl` feature (on by default).
 
-The two backends are mutually exclusive: exactly one of `wolfssl` or
-`boringssl` must be enabled, otherwise the build fails with a compile error.
-To switch to BoringSSL, disable the default features (which include
-`wolfssl`) and enable `boringssl` instead:
+Set `tls_library` (`wolfssl` or `boringssl`) in the client or server
+configuration to select the library. To build with one library only, disable
+the default features and enable `wolfssl` or `boringssl`.
 
-The equivalent Earthly targets are `+build-wolfssl` and `+build-boringssl`,
-with matching `+test-wolfssl` / `+test-boringssl` targets for the test
-suites.
+The Earthly targets `+build` and `+test` use the default features.
+`+build-boringssl` and `+test-boringssl` use BoringSSL only.
 
-See [TLS backends](docs/tls_backends.md) for more details on how the feature
+See [TLS libraries](docs/tls_libraries.md) for more details on how the feature
 gates are wired through the crates.
 
 ## Development steps
@@ -62,13 +60,13 @@ without setting up the complete development environment locally.
 Refer to [Earthly](https://docs.earthly.dev/) documentation on how to install earthly.
 
 ```bash
-earthly +build-wolfssl
+earthly +build
 ```
 
 For running unit-tests,
 
 ```bash
-earthly +test-wolfssl
+earthly +test
 ```
 
 To format code:
@@ -94,7 +92,7 @@ runner = "qemu-riscv64-static -L /usr/riscv64-linux-gnu -cpu rv64"
 ```
 
 ## Mobile
-The android mobile library(.aar) can be built with two TLS backends:
+The android mobile library(.aar) can be built with two TLS libraries:
 - **WolfSSL** (default): `cargo make build-android` or `cargo make build-android-wolfssl` produces `lightway-wolfssl-release.aar`
 - **BoringSSL**: `cargo make build-android-boringssl` produces `lightway-boringssl-release.aar`
 

@@ -15,11 +15,11 @@ use futures::stream::{FusedStream, FuturesUnordered};
 use lightway_app_utils::{
     ConnectionTicker, DplpmtudTimer, EventStream, EventStreamCallback, connection_ticker_cb,
 };
-use lightway_core::TlsClientFactory;
 use lightway_core::{
     BuilderPredicates, ClientContextBuilder, Connection, ConnectionError, ConnectionType, Event,
     EventCallback, IOCallbackResult, InsideIOSendCallback, PluginFactoryList, State,
 };
+use lightway_core::{TlsClientFactory, TlsLibrary};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -635,7 +635,8 @@ async fn lightway_client_connect(
         ..
     } = connect_conf;
 
-    let transport = TlsClientFactory::builder(connection_type, root_ca_cert)?
+    let tls_library = TlsLibrary::default();
+    let transport = TlsClientFactory::builder(tls_library, connection_type, root_ca_cert)?
         .with_cipher(cipher.into())?
         .enable_pq_crypto()?
         .build();
@@ -662,7 +663,7 @@ async fn lightway_client_connect(
         })
         .when_some(sni_header.as_deref(), |b, sni| b.with_sni_header(sni))
         .when(ENABLE_PMTUD, |b| b.with_pmtud_timer(pmtud_timer))
-        .with_pq_crypto(lightway_app_utils::args::KeyShare::default().into());
+        .with_pq_crypto(tls_library.default_key_share());
 
     let conn = Arc::new(Mutex::new(conn_builder.connect(state)?));
 
