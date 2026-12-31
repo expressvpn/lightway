@@ -248,6 +248,9 @@ pub struct ServerConfig<SA: for<'a> ServerAuth<AuthState<'a>>> {
     /// How often to check for connections to expire aged connections
     pub connection_age_expiration_interval: Duration,
 
+    /// Optional cap on concurrent tracked connections (None = unbounded)
+    pub max_connections: Option<usize>,
+
     /// Interval between session statistics reports
     pub statistics_reporting_interval: Duration,
 
@@ -337,6 +340,7 @@ impl<SA: for<'a> ServerAuth<AuthState<'a>>> ServerConfig<SA> {
             iouring_sqpoll_idle_time: config.iouring_sqpoll_idle_time.into(),
             key_update_interval: config.key_update_interval.into(),
             connection_age_expiration_interval: config.connection_age_expiration_interval.into(),
+            max_connections: config.max_connections,
             statistics_reporting_interval: config.statistics_reporting_interval.into(),
             inside_plugins: Default::default(),
             outside_plugins: Default::default(),
@@ -642,6 +646,7 @@ pub async fn server<SA: for<'a> ServerAuth<AuthState<'a>> + Sync + Send + 'stati
         config.inside_pkt_codec,
         config.event_cb,
         config.connection_age_expiration_interval,
+        config.max_connections,
     );
 
     tokio::spawn(statistics::run(

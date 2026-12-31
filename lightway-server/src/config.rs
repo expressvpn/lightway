@@ -191,6 +191,11 @@ pub struct Config {
     Should be used for debugging only"#))]
     pub randomize_ippool: bool,
 
+    #[patch(attribute(clap(long)))]
+    #[patch(attribute(serde(default)))]
+    #[patch(attribute(doc = "Optional cap on concurrent connections (None = unbounded)"))]
+    pub max_connections: Option<usize>,
+
     #[patch(attribute(clap(short, long)))]
     #[patch(empty_value = false)]
     #[patch(attribute(serde(default)))]
@@ -257,6 +262,7 @@ impl Default for Config {
             tls_debug: false,
             #[cfg(feature = "debug")]
             randomize_ippool: true,
+            max_connections: None,
             accept_unknowns: false,
             unknowns: HashMap::new(),
         }
@@ -303,6 +309,11 @@ impl Config {
                 );
             }
         }
+
+        anyhow::ensure!(
+            self.max_connections != Some(0),
+            "max_connections must not be 0"
+        );
 
         Ok(())
     }
@@ -443,5 +454,23 @@ mod tests {
         config.apply(patch);
         assert!(config.validate().is_ok());
         assert!(logs_contain("unknown config fields will be ignored"));
+    }
+
+    #[test]
+    fn validate_rejects_zero_max_connections() {
+        let cfg = Config {
+            max_connections: Some(0),
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn validate_accepts_positive_max_connections() {
+        let cfg = Config {
+            max_connections: Some(100),
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_ok());
     }
 }

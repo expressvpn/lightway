@@ -8,10 +8,14 @@ use lightway_core::{
     TlsServerFactory, Version,
 };
 use std::sync::Arc;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::{OutsideIO, RecvMeta, Server};
-use crate::{connection::Connection, connection_manager::ConnectionManager, metrics};
+use crate::{
+    connection::Connection,
+    connection_manager::{ConnectionManager, ConnectionManagerError},
+    metrics,
+};
 
 /// Runs a datagram [`OutsideIO`] against the connection manager.
 ///
@@ -84,6 +88,10 @@ impl DatagramServer {
             |args| self.transport.accept(args),
         ) {
             Ok(routed) => Some(routed),
+            Err(ConnectionManagerError::MaxConnectionsReached) => {
+                debug!(peer = %meta.peer, "dropping new datagram connection: max_connections reached");
+                None
+            }
             Err(_e) => {
                 self.send_reject(meta);
                 None
@@ -260,6 +268,13 @@ pub(crate) mod tests {
     }
 
     fn test_conn_manager_with_minimum_version(minimum: Version) -> Arc<ConnectionManager> {
+        test_conn_manager_with_cap(minimum, None)
+    }
+
+    fn test_conn_manager_with_cap(
+        minimum: Version,
+        max_connections: Option<usize>,
+    ) -> Arc<ConnectionManager> {
         let pool: Ipv4Net = "10.125.0.0/16".parse().unwrap();
         let ip_manager = Arc::new(IpManager::new(
             pool,
@@ -286,7 +301,7 @@ pub(crate) mod tests {
         .build()
         .unwrap();
 
-        ConnectionManager::new(ctx, None, None, Duration::from_secs(60))
+        ConnectionManager::new(ctx, None, None, Duration::from_secs(60), max_connections)
     }
 
     /// Outside IO that records what the dispatch asked of it.
@@ -461,6 +476,53 @@ pub(crate) mod tests {
         assert!(
             manager.find_datagram_connection_with(PEER_B).is_none(),
             "the routing index must not have moved either"
+        );
+    }
+
+    #[tokio::test]
+    async fn max_connections_caps_new_empty_sessions_without_reject_amplification() {
+        let manager = test_conn_manager_with_cap(Version::MINIMUM, Some(1));
+        let io = Arc::new(MockIo::default());
+        let server = server(&io, manager.clone());
+
+        let mut buf = wire_packet(Version::MINIMUM, SessionId::EMPTY);
+        server.dispatch(&mut buf, &meta(PEER_A));
+        assert!(manager.find_datagram_connection_with(PEER_A).is_some());
+
+        let mut buf = wire_packet(Version::MINIMUM, SessionId::EMPTY);
+        server.dispatch(&mut buf, &meta(PEER_B));
+        assert!(manager.find_datagram_connection_with(PEER_B).is_none());
+        assert!(
+            io.unconnected.lock().unwrap().is_empty(),
+            "cap drop must not emit a reject datagram"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_streaming_connection_respects_max_connections() {
+        let manager = test_conn_manager_with_cap(Version::MINIMUM, Some(1));
+        let tls = Arc::new(tls_factory());
+
+        let first = manager.create_streaming_connection(
+            Version::MINIMUM,
+            LOCAL,
+            Arc::new(MockSend(PEER_A)),
+            Box::new({
+                let tls = tls.clone();
+                move |args| tls.accept(args)
+            }),
+        );
+        assert!(first.is_ok(), "first streaming connection should succeed");
+
+        let second = manager.create_streaming_connection(
+            Version::MINIMUM,
+            LOCAL,
+            Arc::new(MockSend(PEER_B)),
+            Box::new(move |args| tls.accept(args)),
+        );
+        assert!(
+            matches!(second, Err(ConnectionManagerError::MaxConnectionsReached)),
+            "second streaming connection must be rejected by max_connections"
         );
     }
 }

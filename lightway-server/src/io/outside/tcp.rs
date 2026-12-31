@@ -11,7 +11,10 @@ use socket2::SockRef;
 use tokio::io::AsyncReadExt as _;
 use tracing::{debug, info, instrument, warn};
 
-use crate::{connection_manager::ConnectionManager, metrics};
+use crate::{
+    connection_manager::{ConnectionManager, ConnectionManagerError},
+    metrics,
+};
 
 use super::Server;
 
@@ -145,13 +148,18 @@ async fn handle_connection(
     });
     // TCP has no version indication, default to the minimum
     // supported version.
-    let Ok(conn) = conn_manager.create_streaming_connection(
+    let conn = match conn_manager.create_streaming_connection(
         Version::MINIMUM,
         local_addr,
         outside_io,
         Box::new(|args| transport.accept(args)),
-    ) else {
-        return;
+    ) {
+        Ok(conn) => conn,
+        Err(ConnectionManagerError::MaxConnectionsReached) => {
+            debug!(peer = %peer_addr, "dropping new TCP connection: max_connections reached");
+            return;
+        }
+        Err(_) => return,
     };
 
     let age_expiration_interval: Duration = conn_manager.connection_age_expiration_interval();
