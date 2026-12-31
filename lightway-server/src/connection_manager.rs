@@ -87,6 +87,10 @@ pub(crate) enum ConnectionManagerError {
     #[error("No active session for client")]
     NoActiveSession,
 
+    /// Maximum concurrent connections reached
+    #[error("Maximum concurrent connections reached")]
+    MaxConnectionsReached,
+
     /// Connection map error occurred
     #[error("Connection Map Error: {0}")]
     ConnectionMap(#[from] InsertError),
@@ -115,6 +119,8 @@ pub(crate) struct ConnectionManager {
     event_cb: Option<crate::ServerEventCbType>,
     /// How often to check for aged connections to expire
     connection_age_expiration_interval: Duration,
+    /// Optional cap on concurrent tracked connections (None = unbounded)
+    max_connections: Option<usize>,
 }
 
 #[instrument(level = "trace", skip_all)]
@@ -355,6 +361,7 @@ impl ConnectionManager {
         inside_io_codec_factory: Option<PacketCodecFactoryType>,
         event_cb: Option<crate::ServerEventCbType>,
         connection_age_expiration_interval: Duration,
+        max_connections: Option<usize>,
     ) -> Arc<Self> {
         let conn_manager = Arc::new(Self {
             ctx,
@@ -364,6 +371,7 @@ impl ConnectionManager {
             inside_io_codec_factory,
             event_cb,
             connection_age_expiration_interval,
+            max_connections,
         });
 
         conn_manager.spawn_periodic_task(
@@ -429,6 +437,13 @@ impl ConnectionManager {
         outside_io: OutsideIOSendCallbackArg,
         transport: ServerTransportBuilder<'_>,
     ) -> Result<Arc<Connection>, ConnectionManagerError> {
+        let mut connections = self.connections.lock();
+        if self
+            .max_connections
+            .is_some_and(|cap| connections.len() >= cap)
+        {
+            return Err(ConnectionManagerError::MaxConnectionsReached);
+        }
         let conn = new_connection(
             self.clone(),
             protocol_version,
@@ -437,7 +452,7 @@ impl ConnectionManager {
             transport,
         )?;
         // TODO: what if addr was already present?
-        self.connections.lock().insert(&conn)?;
+        connections.insert(&conn)?;
         Ok(conn)
     }
 
@@ -472,7 +487,9 @@ impl ConnectionManager {
         F: FnOnce() -> OutsideIOSendCallbackArg,
         T: FnOnce(TransportArgs) -> Result<Box<dyn Transport>, TransportError>,
     {
-        match self.connections.lock().lookup(addr, session_id) {
+        let mut connections = self.connections.lock();
+        let current_len = connections.len();
+        match connections.lookup(addr, session_id) {
             connection_map::Entry::Occupied(c) => {
                 if session_id == SessionId::EMPTY || c.session_id() == session_id {
                     let update_peer_address = addr != c.peer_addr();
@@ -484,6 +501,9 @@ impl ConnectionManager {
                 }
             }
             connection_map::Entry::Vacant(e) if session_id == SessionId::EMPTY => {
+                if self.max_connections.is_some_and(|cap| current_len >= cap) {
+                    return Err(ConnectionManagerError::MaxConnectionsReached);
+                }
                 info!(?addr, %protocol_version, "New Client");
                 let outside_io = create_io();
                 let c = new_connection(

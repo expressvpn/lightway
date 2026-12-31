@@ -69,6 +69,10 @@ impl<T> Default for ConnectionMap<T> {
 }
 
 impl<T> ConnectionMap<T> {
+    pub(crate) fn len(&self) -> usize {
+        self.by_socket_addr.len()
+    }
+
     pub(crate) fn iter_connections(
         &self,
     ) -> std::collections::hash_map::Values<'_, SocketAddr, Arc<T>> {
